@@ -147,6 +147,40 @@ pub const DEFAULT_NODE_COLD: NodeCold = NodeCold {
     path_distance: 0,
 };
 
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct DebugActiveNodesStats {
+    pub ticks_count: f64,
+
+    pub total_active_nodes: f64,
+    pub last_tick_active_nodes: f64,
+    pub max_active_nodes: f64,
+
+    pub total_changed_nodes: f64,
+    pub last_tick_changed_nodes: f64,
+    pub max_changed_nodes: f64,
+
+    pub total_skipped_nodes: f64,
+    pub last_tick_skipped_nodes: f64,
+
+    pub total_read_heads: f64,
+    pub last_tick_read_heads: f64,
+
+    pub total_write_heads: f64,
+    pub last_tick_write_heads: f64,
+
+    pub total_clear_heads: f64,
+    pub last_tick_clear_heads: f64,
+
+    pub total_xor_write_heads: f64,
+    pub last_tick_xor_write_heads: f64,
+
+    pub time_wheel_events_scheduled: f64,
+    pub total_time_wheel_events: f64,
+    pub last_tick_time_wheel_events: f64,
+    pub max_time_wheel_events: f64,
+}
+
 pub struct GraphState {
     pub nodes: Vec<Node>,
     pub node_links: Vec<[u32; 4]>,
@@ -176,6 +210,10 @@ pub struct GraphState {
     pub deferred_clears: Vec<(u32, u32)>,
     pub total_clear_heads: usize,
     pub cycle_chunks: Vec<u32>,
+    pub debug_active_nodes_enabled: bool,
+    pub debug_active_nodes_stats: DebugActiveNodesStats,
+    pub debug_active_nodes: Vec<u32>,
+    pub debug_active_flags: Vec<u8>,
 }
 
 static mut STATE: Option<GraphState> = None;
@@ -229,6 +267,10 @@ impl GraphState {
             deferred_clears: Vec::with_capacity(4096),
             total_clear_heads: 0,
             cycle_chunks: Vec::with_capacity(64),
+            debug_active_nodes_enabled: false,
+            debug_active_nodes_stats: DebugActiveNodesStats::default(),
+            debug_active_nodes: Vec::with_capacity(1024),
+            debug_active_flags: Vec::with_capacity(1024),
         }
     }
 
@@ -263,6 +305,140 @@ impl GraphState {
         self.render_signals.resize(4096, 0);
         self.deferred_clears.clear();
         self.total_clear_heads = 0;
+        self.debug_active_nodes_stats = DebugActiveNodesStats::default();
+        self.debug_active_nodes.clear();
+        self.debug_active_flags.clear();
+    }
+
+    pub fn reset_active_nodes_debug_data(&mut self) {
+        self.debug_active_nodes_stats = DebugActiveNodesStats::default();
+        self.debug_active_nodes.clear();
+        self.debug_active_flags.clear();
+    }
+
+    pub fn store_active_nodes_data(&mut self) {
+        let active_count = self.changed_nodes.len();
+        self.debug_active_nodes.clear();
+        self.debug_active_flags.clear();
+        self.debug_active_nodes.reserve(active_count);
+        self.debug_active_flags.reserve(active_count);
+
+        let mut changed_count = 0u32;
+        let mut skipped_count = 0u32;
+        let mut read_heads_count = 0u32;
+        let mut write_heads_count = 0u32;
+        let mut clear_heads_count = 0u32;
+        let mut xor_write_heads_count = 0u32;
+
+        let nodes_ptr = self.nodes.as_ptr();
+        let cold_nodes_ptr = self.cold_nodes.as_ptr();
+
+        for i in 0..active_count {
+            let node_idx = self.changed_nodes[i];
+            let node = unsafe { &*nodes_ptr.add(node_idx as usize) };
+            let cold = unsafe { &*cold_nodes_ptr.add(node_idx as usize) };
+
+            let signal = node.signal;
+            let last_signal = node.last_signal;
+            let flags = node.flags;
+            let is_active = signal == NODE_SIGNAL_ACTIVE;
+            let is_pending = signal == NODE_SIGNAL_PENDING;
+            let is_changed = last_signal != signal;
+
+            let mut node_debug_flags: u8 = 0;
+            if is_changed {
+                node_debug_flags |= 1 << 0;
+                changed_count += 1;
+            }
+            if is_active {
+                node_debug_flags |= 1 << 2;
+            } else if is_pending {
+                node_debug_flags |= 1 << 3;
+            }
+
+            let mut is_active_head = false;
+            if (flags & FLAG_IS_CYCLE_HEAD) != 0 {
+                match cold.head_type {
+                    CYCLE_HEAD_TYPE_WRITE => {
+                        if is_active {
+                            node_debug_flags |= 1 << 5;
+                            write_heads_count += 1;
+                            is_active_head = true;
+                        }
+                    }
+                    CYCLE_HEAD_TYPE_XOR_WRITE => {
+                        if is_active {
+                            node_debug_flags |= 1 << 7;
+                            xor_write_heads_count += 1;
+                            is_active_head = true;
+                        }
+                    }
+                    CYCLE_HEAD_TYPE_CLEAR => {
+                        if is_active || node.blocked_count > 0 {
+                            node_debug_flags |= 1 << 6;
+                            clear_heads_count += 1;
+                            is_active_head = true;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+
+            if (flags & FLAG_IS_READ_HEAD) != 0 || cold.head_type == CYCLE_HEAD_TYPE_READ {
+                node_debug_flags |= 1 << 4;
+                read_heads_count += 1;
+            }
+
+            if !is_changed && !is_active_head {
+                node_debug_flags |= 1 << 1;
+                skipped_count += 1;
+            }
+
+            self.debug_active_nodes.push(node_idx);
+            self.debug_active_flags.push(node_debug_flags);
+        }
+
+        let slot = (self.tick as usize) & WHEEL_MASK;
+        let time_wheel_events = if self.has_paths {
+            unsafe { self.time_wheel.buckets.get_unchecked(slot).len }
+        } else {
+            0
+        };
+        let time_wheel_scheduled = if self.has_paths {
+            self.time_wheel.total_scheduled()
+        } else {
+            0
+        };
+
+        let stats = &mut self.debug_active_nodes_stats;
+        stats.ticks_count += 1.0;
+        stats.total_active_nodes += active_count as f64;
+        stats.last_tick_active_nodes = active_count as f64;
+        stats.max_active_nodes = stats.max_active_nodes.max(active_count as f64);
+
+        stats.total_changed_nodes += changed_count as f64;
+        stats.last_tick_changed_nodes = changed_count as f64;
+        stats.max_changed_nodes = stats.max_changed_nodes.max(changed_count as f64);
+
+        stats.total_skipped_nodes += skipped_count as f64;
+        stats.last_tick_skipped_nodes = skipped_count as f64;
+
+        stats.total_read_heads += read_heads_count as f64;
+        stats.last_tick_read_heads = read_heads_count as f64;
+
+        stats.total_write_heads += write_heads_count as f64;
+        stats.last_tick_write_heads = write_heads_count as f64;
+
+        stats.total_clear_heads += clear_heads_count as f64;
+        stats.last_tick_clear_heads = clear_heads_count as f64;
+
+        stats.total_xor_write_heads += xor_write_heads_count as f64;
+        stats.last_tick_xor_write_heads = xor_write_heads_count as f64;
+
+        stats.time_wheel_events_scheduled = time_wheel_scheduled as f64;
+        stats.total_time_wheel_events += time_wheel_events as f64;
+        stats.last_tick_time_wheel_events = time_wheel_events as f64;
+        stats.max_time_wheel_events = stats.max_time_wheel_events.max(time_wheel_events as f64);
     }
 
     pub fn ensure_node_capacity(&mut self, count: usize) {

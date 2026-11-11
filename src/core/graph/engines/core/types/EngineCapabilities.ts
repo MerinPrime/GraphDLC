@@ -3,4 +3,5 @@ export interface EngineCapabilities {
     readonly bulkRender: boolean;
     readonly supportCycles: boolean;
     readonly supportPathes: boolean;
+    readonly supportDebugNodes: boolean;
 }

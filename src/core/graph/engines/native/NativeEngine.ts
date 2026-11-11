@@ -18,6 +18,7 @@ export class NativeEngine extends BaseEngine<NativeEngineTypes> {
         bulkRender: false,
         supportCycles: true,
         supportPathes: false,
+        supportDebugNodes: false,
     };
 
     protected readonly state: NativeState;

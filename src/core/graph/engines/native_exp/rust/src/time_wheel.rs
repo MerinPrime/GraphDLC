@@ -45,6 +45,11 @@ impl TimeWheel {
     }
 
     #[inline(always)]
+    pub fn total_scheduled(&self) -> u32 {
+        self.buckets.iter().map(|b| b.len).sum()
+    }
+
+    #[inline(always)]
     pub fn schedule_raw(&mut self, slot: usize, value: u32) {
         unsafe {
             let b = self.buckets.get_unchecked_mut(slot);

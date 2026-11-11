@@ -7,6 +7,7 @@ import type { Bounds } from 'src/core/utils/Bounds';
 import { StaticSeedSetting } from 'src/plugins/graphdlc/settings/tools/StaticSeedSetting';
 import type { NodeSignal } from '../NodeSignal';
 import { StateRewinder } from '../StateRewinder';
+import type { ActiveNodesDebugData } from './ActiveNodesDebug';
 import type { EngineCapabilities } from './EngineCapabilities';
 import type { IEngine } from './IEngine';
 import type { ISnapshot } from './ISnapshot';
@@ -25,6 +26,7 @@ export abstract class BaseEngine<T extends EngineTypes> implements IEngine {
         bulkRender: false,
         supportCycles: false,
         supportPathes: false,
+        supportDebugNodes: false,
     };
 
     protected readonly rewinder: StateRewinder<T['Snapshot']> =
@@ -38,6 +40,7 @@ export abstract class BaseEngine<T extends EngineTypes> implements IEngine {
 
     protected saveSnapshots: boolean = false;
     protected useBreakPoints: boolean = false;
+    protected useDebugNodes: boolean = false;
 
     public getSeed(): number {
         if (StaticSeedSetting.value !== 0) return StaticSeedSetting.value;
@@ -248,5 +251,23 @@ export abstract class BaseEngine<T extends EngineTypes> implements IEngine {
 
     public setSnapshotsState(newState: boolean): void {
         this.saveSnapshots = newState;
+    }
+
+    public setDebugNodesState(newState: boolean): void {
+        this.useDebugNodes = newState;
+    }
+
+    public getDebugData(): ActiveNodesDebugData | null {
+        return null;
+    }
+
+    public resetDebugData(): void {}
+
+    public getActiveNodeIndices(): Uint32Array {
+        return new Uint32Array(0);
+    }
+
+    public getActiveNodeFlags(): Uint8Array {
+        return new Uint8Array(0);
     }
 }

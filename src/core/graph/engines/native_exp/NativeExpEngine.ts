@@ -2,6 +2,7 @@ import type { GraphCycle } from 'src/core/graph/ast/cycle/types';
 import type { GraphPath } from 'src/core/graph/ast/path/types';
 import type { Graph } from '../../ast/Graph';
 import type { GraphNode } from '../../ast/GraphNode';
+import type { ActiveNodesDebugData } from '../core/types/ActiveNodesDebug';
 import { BaseEngine, type EngineTypes } from '../core/types/BaseEngine';
 import type { EngineCapabilities } from '../core/types/EngineCapabilities';
 import type { NativeExpSnapshot } from './NativeExpSnapshot';
@@ -27,6 +28,7 @@ export class NativeExpEngine extends BaseEngine<NativeExpEngineTypes> {
             bulkRender: true,
             supportCycles: true,
             supportPathes: enablePathes,
+            supportDebugNodes: true,
         };
         this.wrapper = new RustExpWrapper();
         this.wrapper.init();
@@ -77,5 +79,26 @@ export class NativeExpEngine extends BaseEngine<NativeExpEngineTypes> {
 
     public override markCyclesDirtyBulk(): void {
         this.wrapper.markCyclesDirtyBulk();
+    }
+
+    public override setDebugNodesState(newState: boolean): void {
+        this.useDebugNodes = newState;
+        this.wrapper.setDebugNodesState(newState);
+    }
+
+    public override getDebugData(): ActiveNodesDebugData {
+        return this.wrapper.getDebugData();
+    }
+
+    public override resetDebugData(): void {
+        this.wrapper.resetDebugData();
+    }
+
+    public override getActiveNodeIndices(): Uint32Array {
+        return this.wrapper.getActiveNodeIndices();
+    }
+
+    public override getActiveNodeFlags(): Uint8Array {
+        return this.wrapper.getActiveNodeFlags();
     }
 }

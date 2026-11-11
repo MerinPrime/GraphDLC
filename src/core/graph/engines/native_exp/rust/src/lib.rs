@@ -278,11 +278,30 @@ pub extern "C" fn reset_export() {
 #[no_mangle]
 pub extern "C" fn run_tick() -> bool {
     let state = get_state();
+    if state.debug_active_nodes_enabled {
+        state.store_active_nodes_data();
+    }
     state.update_state();
     if !state.break_points.is_empty() {
         state.check_breakpoints();
     }
     return state.break_point;
+}
+
+#[cold]
+#[inline(never)]
+fn run_many_ticks_debug(state: &mut state::GraphState, count: u32) -> bool {
+    for _ in 0..count {
+        state.store_active_nodes_data();
+        state.update_state();
+        if !state.break_points.is_empty() {
+            state.check_breakpoints();
+            if state.break_point {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 #[cold]
@@ -301,11 +320,50 @@ fn run_many_ticks_breakpoints(state: &mut state::GraphState, count: u32) -> bool
 #[no_mangle]
 pub extern "C" fn run_many_ticks(count: u32) -> bool {
     let state = get_state();
+    if state.debug_active_nodes_enabled {
+        return run_many_ticks_debug(state, count);
+    }
     if state.break_points.is_empty() {
         state.run_ticks_fast(count);
         return false;
     }
     run_many_ticks_breakpoints(state, count)
+}
+
+#[no_mangle]
+pub extern "C" fn set_debug_active_nodes_enabled(enabled: bool) {
+    get_state().debug_active_nodes_enabled = enabled;
+}
+
+#[no_mangle]
+pub extern "C" fn is_debug_active_nodes_enabled() -> bool {
+    get_state().debug_active_nodes_enabled
+}
+
+#[no_mangle]
+pub extern "C" fn reset_debug_active_nodes_data() {
+    get_state().reset_active_nodes_debug_data();
+}
+
+#[no_mangle]
+pub extern "C" fn get_debug_active_nodes_stats_ptr() -> *const f64 {
+    let state = get_state();
+    &state.debug_active_nodes_stats as *const state::DebugActiveNodesStats as *const f64
+}
+
+#[no_mangle]
+pub extern "C" fn get_debug_active_nodes_count() -> u32 {
+    get_state().debug_active_nodes.len() as u32
+}
+
+#[no_mangle]
+pub extern "C" fn get_debug_active_nodes_ptr() -> *const u32 {
+    get_state().debug_active_nodes.as_ptr()
+}
+
+#[no_mangle]
+pub extern "C" fn get_debug_active_flags_ptr() -> *const u8 {
+    get_state().debug_active_flags.as_ptr()
 }
 
 #[no_mangle]
@@ -830,5 +888,44 @@ mod tests {
         let mut restored = state::GraphState::new();
         serialization::deserialize_state(&mut restored, &bytes);
         assert_eq!(restored.tick, 8_000_000_000u64);
+    }
+
+    #[test]
+    fn test_debug_active_nodes() {
+        init();
+        set_debug_active_nodes_enabled(true);
+        assert!(is_debug_active_nodes_enabled());
+
+        update_node_state(
+            0, 0, NODE_TYPE_SOURCE, 1, 0, -1, 0, 0, 0, 0, 0, 0, -1, -1,
+        );
+
+        run_tick();
+
+        let count = get_debug_active_nodes_count();
+        assert!(count >= 1);
+
+        let ptr = get_debug_active_nodes_stats_ptr();
+        let stats_slice = unsafe { std::slice::from_raw_parts(ptr, 21) };
+        assert_eq!(stats_slice[0], 1.0);
+        assert!(stats_slice[1] >= 1.0);
+
+        let state = get_state();
+        state.has_paths = true;
+        state.time_wheel.schedule_active(0, true, state.tick);
+        assert_eq!(state.time_wheel.total_scheduled(), 1);
+
+        run_tick();
+        let stats_slice = unsafe { std::slice::from_raw_parts(ptr, 21) };
+        assert_eq!(stats_slice[0], 2.0);
+        assert_eq!(stats_slice[19], 1.0);
+
+        reset_debug_active_nodes_data();
+        let reset_slice = unsafe { std::slice::from_raw_parts(ptr, 21) };
+        assert_eq!(reset_slice[0], 0.0);
+        assert_eq!(get_debug_active_nodes_count(), 0);
+
+        set_debug_active_nodes_enabled(false);
+        assert!(!is_debug_active_nodes_enabled());
     }
 }

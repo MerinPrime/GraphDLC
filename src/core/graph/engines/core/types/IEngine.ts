@@ -4,6 +4,7 @@ import type { GraphNode } from 'src/core/graph/ast/GraphNode';
 import type { GraphPath } from 'src/core/graph/ast/path/types';
 import type { Bounds } from 'src/core/utils/Bounds';
 import type { NodeSignal } from '../NodeSignal';
+import type { ActiveNodesDebugData } from './ActiveNodesDebug';
 import type { EngineCapabilities } from './EngineCapabilities';
 
 export interface IEngine {
@@ -43,6 +44,12 @@ export interface IEngine {
 
     setBreakpointState(newState: boolean): void;
     setSnapshotsState(newState: boolean): void;
+    setDebugNodesState?(newState: boolean): void;
+
+    getDebugData?(): ActiveNodesDebugData | null;
+    resetDebugData?(): void;
+    getActiveNodeIndices?(): Uint32Array;
+    getActiveNodeFlags?(): Uint8Array;
 
     clear(): void;
 }

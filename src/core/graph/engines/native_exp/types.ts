@@ -86,4 +86,11 @@ export interface RustEngineExports extends WebAssembly.Exports {
     serialize_state_export(): number;
     get_serialized_length(): number;
     deserialize_state_export(len: number): void;
+    set_debug_active_nodes_enabled(enabled: boolean): void;
+    is_debug_active_nodes_enabled(): boolean;
+    reset_debug_active_nodes_data(): void;
+    get_debug_active_nodes_stats_ptr(): number;
+    get_debug_active_nodes_count(): number;
+    get_debug_active_nodes_ptr(): number;
+    get_debug_active_flags_ptr(): number;
 }

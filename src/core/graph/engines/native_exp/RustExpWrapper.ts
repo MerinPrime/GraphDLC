@@ -3,6 +3,7 @@ import type { GraphNode } from '../../ast/GraphNode';
 import type { GraphPath } from '../../ast/path/types';
 import type { NodeSignal } from '../core/NodeSignal';
 import { NodeType, NodeTypes } from '../core/NodeType';
+import type { ActiveNodesDebugData } from '../core/types/ActiveNodesDebug';
 import { getRustEngine } from './loader';
 import type { NativeExpSnapshot } from './NativeExpSnapshot';
 import type { RustEngineExports } from './types';
@@ -135,6 +136,73 @@ export class RustExpWrapper {
 
     public runManyTicks(ticksCount: number): boolean {
         return this.exports.run_many_ticks(ticksCount);
+    }
+
+    public setDebugNodesState(newState: boolean): void {
+        this.exports.set_debug_active_nodes_enabled(newState);
+    }
+
+    public getDebugData(): ActiveNodesDebugData {
+        const ptr = this.exports.get_debug_active_nodes_stats_ptr();
+        const f64 = new Float64Array(this.memoryBuffer, ptr, 21);
+        const count = f64[0];
+        const avg = (total: number) => (count > 0 ? total / count : 0);
+        return {
+            ticksCount: count,
+            totalActiveNodes: f64[1],
+            avgActiveNodes: avg(f64[1]),
+            lastTickActiveNodes: f64[2],
+            maxActiveNodes: f64[3],
+
+            totalChangedNodes: f64[4],
+            avgChangedNodes: avg(f64[4]),
+            lastTickChangedNodes: f64[5],
+            maxChangedNodes: f64[6],
+
+            totalSkippedNodes: f64[7],
+            avgSkippedNodes: avg(f64[7]),
+            lastTickSkippedNodes: f64[8],
+
+            totalReadHeads: f64[9],
+            avgReadHeads: avg(f64[9]),
+            lastTickReadHeads: f64[10],
+
+            totalWriteHeads: f64[11],
+            avgWriteHeads: avg(f64[11]),
+            lastTickWriteHeads: f64[12],
+
+            totalClearHeads: f64[13],
+            avgClearHeads: avg(f64[13]),
+            lastTickClearHeads: f64[14],
+
+            totalXorWriteHeads: f64[15],
+            avgXorWriteHeads: avg(f64[15]),
+            lastTickXorWriteHeads: f64[16],
+
+            timeWheelEventsScheduled: f64[17],
+            totalTimeWheelEvents: f64[18],
+            avgTimeWheelEvents: avg(f64[18]),
+            lastTickTimeWheelEvents: f64[19],
+            maxTimeWheelEvents: f64[20],
+        };
+    }
+
+    public resetDebugData(): void {
+        this.exports.reset_debug_active_nodes_data();
+    }
+
+    public getActiveNodeIndices(): Uint32Array {
+        const count = this.exports.get_debug_active_nodes_count();
+        if (count === 0) return new Uint32Array(0);
+        const ptr = this.exports.get_debug_active_nodes_ptr();
+        return new Uint32Array(this.memoryBuffer, ptr, count);
+    }
+
+    public getActiveNodeFlags(): Uint8Array {
+        const count = this.exports.get_debug_active_nodes_count();
+        if (count === 0) return new Uint8Array(0);
+        const ptr = this.exports.get_debug_active_flags_ptr();
+        return new Uint8Array(this.memoryBuffer, ptr, count);
     }
 
     public getTick(): number {

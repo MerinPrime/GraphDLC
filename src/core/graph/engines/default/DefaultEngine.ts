@@ -20,6 +20,7 @@ export class DefaultEngine extends BaseEngine<DefaultEngineTypes> {
         bulkRender: false,
         supportCycles: false,
         supportPathes: false,
+        supportDebugNodes: false,
     };
 
     public chunkUpdates: typeof ChunkUpdates;
