@@ -69,6 +69,11 @@ const KeyBindHints: KeyBindHint[] = [
         description: TickRewindLocale,
     },
     {
+        keys: ['Ctrl', 'Enter'],
+        showOn: ['free'],
+        description: TickRewindLocale,
+    },
+    {
         keys: ['Ctrl', 'A'],
         showOn: ['free'],
         description: SelectAllLocale,

@@ -152,14 +152,19 @@ export const PatchPlayerControls: IPatcher = (
                     };
                 }
 
-                private stepRewind(): void {
+                private stepRewind(isCtrl: boolean): void {
                     const _this = this as any as PrivatePlayerControls;
                     if (!_this.playerAccess.canRunOneTick) return;
                     const engine = _this.game.gameMap.graph.engine;
                     const tick = engine.getTick();
                     if (tick === 0) return;
                     if (_this.game.playing) this.setPause(true);
-                    engine.rewindToTick(tick - 1);
+                    const rewindStep = !isCtrl
+                        ? 1
+                        : [1, 1, 1, 1, 5, 20, 100, 500, 2000, 10000, 1][
+                              _this.game.updateSpeedLevel
+                          ];
+                    engine.rewindToTick(tick - rewindStep);
                     _this.playerUI.updateFpsDisplay();
                 }
 
@@ -230,6 +235,8 @@ export const PatchPlayerControls: IPatcher = (
                         kb.getKeyPressed('Enter') ||
                         kb.getKeyPressed('NumpadEnter');
                     const isShift = kb.getShiftPressed();
+                    const isCtrl = kb.getCtrlPressed();
+                    const isRewind = isShift || isCtrl;
                     const isZ = kb.getKeyPressed('KeyZ');
                     const isY = kb.getKeyPressed('KeyY');
 
@@ -239,10 +246,10 @@ export const PatchPlayerControls: IPatcher = (
                     this._undoRepeater.update(isUndo, () => this.pauseUndo());
                     this._redoRepeater.update(isRedo, () => this.pauseRedo());
 
-                    this._rewindRepeater.update(isEnter && isShift, () =>
-                        this.stepRewind(),
+                    this._rewindRepeater.update(isEnter && isRewind, () =>
+                        this.stepRewind(isCtrl),
                     );
-                    this._stepForwardRepeater.update(isEnter && !isShift, () =>
+                    this._stepForwardRepeater.update(isEnter && !isRewind, () =>
                         this.stepForward(),
                     );
 
