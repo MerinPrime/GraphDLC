@@ -1083,6 +1083,9 @@ impl GraphState {
     }
 
     pub fn full_node_state_calculate(&mut self, node_idx: u32) {
+        if self.cold_nodes[node_idx as usize].is_in_path {
+            return;
+        }
         let node_type = self.nodes[node_idx as usize].type_id();
         if node_type == NODE_TYPE_EMPTY {
             let n = &mut self.nodes[node_idx as usize];
@@ -1425,6 +1428,19 @@ impl GraphState {
             }
             *source_links = new_links;
             source_node.links_count = new_count as u8;
+
+            let cold = &mut self.cold_nodes[source_idx as usize];
+            let mut new_detectors = [0u32; 4];
+            let mut new_det_count = 0;
+            for i in 0..source_node.detectors_count as usize {
+                let d = cold.detectors[i];
+                if !first_nodes[..first_nodes_count].contains(&d) {
+                    new_detectors[new_det_count] = d;
+                    new_det_count += 1;
+                }
+            }
+            cold.detectors = new_detectors;
+            source_node.detectors_count = new_det_count as u8;
         }
 
         for i in 0..first_nodes_count {
@@ -1620,6 +1636,7 @@ impl GraphState {
         internal_nodes: &[u32],
         targets: &[u32],
         source_links: &[u32],
+        source_detectors: &[u32],
     ) {
         let idx = path_idx as usize;
         let mut active_internal_nodes = Vec::new();
@@ -1693,7 +1710,6 @@ impl GraphState {
 
         if (source_idx as usize) < self.nodes.len() {
             let links_arr = &mut self.node_links[source_idx as usize];
-            let source_node = &mut self.nodes[source_idx as usize];
             let mut count = 0;
             for &l in source_links {
                 if count < 4 {
@@ -1701,7 +1717,18 @@ impl GraphState {
                     count += 1;
                 }
             }
-            source_node.links_count = count as u8;
+            self.nodes[source_idx as usize].links_count = count as u8;
+
+            let cold = &mut self.cold_nodes[source_idx as usize];
+            let mut det_count = 0;
+            for &d in source_detectors {
+                if det_count < 4 {
+                    cold.detectors[det_count] = d;
+                    det_count += 1;
+                }
+            }
+            self.nodes[source_idx as usize].detectors_count = det_count as u8;
+
             self.update_node_back_links(source_idx, &source_links[..count]);
         }
 

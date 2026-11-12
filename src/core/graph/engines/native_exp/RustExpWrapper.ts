@@ -359,19 +359,29 @@ export class RustExpWrapper {
         }
 
         const remainingSourceLinks: number[] = [];
+        const remainingSourceDetectors: number[] = [];
         for (let i = 0; i < path.sourceNode.links.length; i++) {
             const next = path.sourceNode.links[i];
             const isDetector = next.type === NodeType.DETECTOR;
-            if (
-                (!isDetector || path.sourceNode.type === NodeType.BLOCKER) &&
-                !otherPathFirstNodes.has(next.nodeIdx)
-            ) {
+            if (otherPathFirstNodes.has(next.nodeIdx)) {
+                continue;
+            }
+            if (isDetector) {
+                if (path.sourceNode.type === NodeType.BLOCKER) {
+                    remainingSourceLinks.push(next.nodeIdx);
+                } else if (next.detectedLink === path.sourceNode) {
+                    remainingSourceDetectors.push(next.nodeIdx);
+                }
+            } else {
                 remainingSourceLinks.push(next.nodeIdx);
             }
         }
 
         const totalCount =
-            nodes.length + targets.length + remainingSourceLinks.length;
+            nodes.length +
+            targets.length +
+            remainingSourceLinks.length +
+            remainingSourceDetectors.length;
         const staging = this.getStagingUint32View(totalCount);
 
         let offset = 0;
@@ -384,6 +394,9 @@ export class RustExpWrapper {
         for (let i = 0; i < remainingSourceLinks.length; i++) {
             staging[offset++] = remainingSourceLinks[i];
         }
+        for (let i = 0; i < remainingSourceDetectors.length; i++) {
+            staging[offset++] = remainingSourceDetectors[i];
+        }
 
         this.exports.on_path_dismantle_export(
             path.index,
@@ -391,6 +404,7 @@ export class RustExpWrapper {
             nodes.length,
             targets.length,
             remainingSourceLinks.length,
+            remainingSourceDetectors.length,
         );
     }
 

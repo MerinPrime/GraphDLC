@@ -77,6 +77,7 @@ export interface RustEngineExports extends WebAssembly.Exports {
         internal_count: number,
         targets_count: number,
         source_links_count: number,
+        source_detectors_count: number,
     ): void;
     update_node_change_export(
         node_idx: number,

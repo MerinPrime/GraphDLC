@@ -762,10 +762,12 @@ pub extern "C" fn on_path_dismantle_export(
     internal_count: u32,
     targets_count: u32,
     links_count: u32,
+    detectors_count: u32,
 ) {
     let mut internal = Vec::with_capacity(internal_count as usize);
     let mut targets = Vec::with_capacity(targets_count as usize);
     let mut links = Vec::with_capacity(links_count as usize);
+    let mut detectors = Vec::with_capacity(detectors_count as usize);
 
     unsafe {
         let ptr = STAGING_BUFFER.as_ptr();
@@ -782,9 +784,20 @@ pub extern "C" fn on_path_dismantle_export(
             links.push(*ptr.add(offset));
             offset += 1;
         }
+        for _ in 0..detectors_count {
+            detectors.push(*ptr.add(offset));
+            offset += 1;
+        }
     }
 
-    get_state().on_path_dismantle(path_idx, source_idx, &internal, &targets, &links);
+    get_state().on_path_dismantle(
+        path_idx,
+        source_idx,
+        &internal,
+        &targets,
+        &links,
+        &detectors,
+    );
 }
 
 #[no_mangle]
