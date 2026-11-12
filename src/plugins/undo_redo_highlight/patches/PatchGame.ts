@@ -154,8 +154,7 @@ function drawHighlight(game: Game): void {
 
     const offsetX = (game.offset[0] * game.scale) / CELL_SIZE;
     const offsetY = (game.offset[1] * game.scale) / CELL_SIZE;
-    const alignCorrection = isVisualSelection ? 0.05 * game.scale : 0;
-    const cellSize = game.scale + alignCorrection;
+    const cellSize = game.scale + 0.05 * game.scale;
 
     const deletedCells: HighlightCell[] = [];
     const modifiedCells: HighlightCell[] = [];
