@@ -214,6 +214,7 @@ pub struct GraphState {
     pub debug_active_nodes_stats: DebugActiveNodesStats,
     pub debug_active_nodes: Vec<u32>,
     pub debug_active_flags: Vec<u8>,
+    pub last_wheel_events: u32,
 }
 
 static mut STATE: Option<GraphState> = None;
@@ -271,6 +272,7 @@ impl GraphState {
             debug_active_nodes_stats: DebugActiveNodesStats::default(),
             debug_active_nodes: Vec::with_capacity(1024),
             debug_active_flags: Vec::with_capacity(1024),
+            last_wheel_events: 0,
         }
     }
 
@@ -308,12 +310,11 @@ impl GraphState {
         self.debug_active_nodes_stats = DebugActiveNodesStats::default();
         self.debug_active_nodes.clear();
         self.debug_active_flags.clear();
+        self.last_wheel_events = 0;
     }
 
     pub fn reset_active_nodes_debug_data(&mut self) {
         self.debug_active_nodes_stats = DebugActiveNodesStats::default();
-        self.debug_active_nodes.clear();
-        self.debug_active_flags.clear();
     }
 
     pub fn store_active_nodes_data(&mut self) {
@@ -398,12 +399,7 @@ impl GraphState {
             self.debug_active_flags.push(node_debug_flags);
         }
 
-        let slot = (self.tick as usize) & WHEEL_MASK;
-        let time_wheel_events = if self.has_paths {
-            unsafe { self.time_wheel.buckets.get_unchecked(slot).len }
-        } else {
-            0
-        };
+        let time_wheel_events = self.last_wheel_events;
         let time_wheel_scheduled = if self.has_paths {
             self.time_wheel.total_scheduled()
         } else {
@@ -699,6 +695,7 @@ impl GraphState {
                 let slot = (tick as usize) & WHEEL_MASK;
                 let bucket = unsafe { self.time_wheel.buckets.get_unchecked_mut(slot) };
                 let bucket_len = bucket.len as usize;
+                self.last_wheel_events = bucket_len as u32;
                 if bucket_len != 0 {
                     let inline_len = bucket_len.min(INLINE_BUCKET_CAP);
                     for i in 0..inline_len {

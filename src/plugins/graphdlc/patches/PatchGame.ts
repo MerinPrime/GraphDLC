@@ -10,11 +10,16 @@ import type { GameRender } from '@logic-arrows/game-render/game-render';
 import type { Game } from '@logic-arrows/player/game';
 import type { GraphDLC } from 'src/core/GraphDLC';
 import { NodeSignal } from 'src/core/graph/engines/core/NodeSignal';
+import { ActiveNodeDebugFlags } from 'src/core/graph/engines/core/types/ActiveNodesDebug';
 import type { PatchLoader } from 'src/core/PatchLoader';
 import { ACTIVE_SIGNALS, ArrowSignal } from 'src/core/utils/ArrowSignal';
 import { ArrowType } from 'src/core/utils/ArrowType';
 import { Bounds } from 'src/core/utils/Bounds';
 import type { IPatcher } from '../../Patcher';
+import {
+    DebugMode,
+    DebugModeSetting,
+} from '../settings/tools/DebugModeSetting';
 
 interface PrivateGame {
     gameMap: GameMap;
@@ -247,6 +252,48 @@ export const PatchGame: IPatcher = (
                         this.scale,
                     );
                 });
+
+                if (
+                    DebugModeSetting.value === DebugMode.SHOW_CHANGES &&
+                    engine.capabilities.supportDebugNodes
+                ) {
+                    render.setShowBorder(true);
+                    const nodeIndices = engine.getActiveNodeIndices();
+                    const nodeFlags = engine.getActiveNodeFlags();
+                    const count = nodeIndices.length;
+                    let lastIsSkipped: boolean | null = null;
+
+                    for (let i = 0; i < count; i++) {
+                        const node = graph.getNode(nodeIndices[i]);
+                        if (!node) continue;
+
+                        const gx = node.globalX;
+                        const gy = node.globalY;
+                        if (!bounds.InBounds(gx, gy)) {
+                            continue;
+                        }
+
+                        const flags = nodeFlags[i];
+                        const isSkipped =
+                            (flags & ActiveNodeDebugFlags.SKIPPED) !== 0;
+
+                        if (isSkipped !== lastIsSkipped) {
+                            if (isSkipped) {
+                                render.setSolidColor(0.9, 0.55, 0.1, 0.35);
+                            } else {
+                                render.setSolidColor(0.15, 0.9, 0.25, 0.45);
+                            }
+                            lastIsSkipped = isSkipped;
+                        }
+
+                        render.drawSolidColorRect(
+                            gx * this.scale + offsetX,
+                            gy * this.scale + offsetY,
+                            this.scale,
+                            this.scale,
+                        );
+                    }
+                }
 
                 render.setShowBorder(true);
             }

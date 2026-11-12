@@ -10,6 +10,10 @@ import { getRelativeArrow } from 'src/core/utils/getRelativeArrow';
 import { getRelativePosition } from 'src/core/utils/getRelativePosition';
 import { EnableSnapshotsSetting } from 'src/plugins/graphdlc/settings/performance/EnableSnapshotsSetting';
 import {
+    DebugMode,
+    DebugModeSetting,
+} from 'src/plugins/graphdlc/settings/tools/DebugModeSetting';
+import {
     BreakpointMode,
     EnableBreakpointSetting,
 } from 'src/plugins/graphdlc/settings/tools/EnableBreakpointSetting';
@@ -54,6 +58,9 @@ export class Graph {
     }
 
     public set engine(newEngine: BaseEngine<EngineTypes>) {
+        if (this._engine?.capabilities.supportDebugNodes) {
+            this._engine.setDebugNodesState(false);
+        }
         this._engine = newEngine;
         if (this.eventDispatcher && this.cycleManager && this.pathManager) {
             this.updateEngineSubscriptions();
@@ -70,6 +77,9 @@ export class Graph {
         if (this._engine.capabilities.supportPathes) {
             this.eventDispatcher.subscribe(this.pathManager);
         }
+        this.handleBreakpointChange(EnableBreakpointSetting.value);
+        this.handleSnapshotsChange(EnableSnapshotsSetting.value);
+        this.handleDebugModeChange(DebugModeSetting.value);
     }
 
     public updater: NodeStateUpdater;
@@ -82,6 +92,13 @@ export class Graph {
 
     private readonly handleSnapshotsChange = (newState: boolean) => {
         this.engine.setSnapshotsState(newState);
+    };
+
+    private readonly handleDebugModeChange = (mode: DebugMode) => {
+        const isDebugNodes = mode === DebugMode.SHOW_CHANGES;
+        if (this._engine.capabilities.supportDebugNodes) {
+            this._engine.setDebugNodesState(isDebugNodes);
+        }
     };
 
     public constructor(gameMap: GameMap) {
@@ -105,6 +122,8 @@ export class Graph {
         this.handleBreakpointChange(EnableBreakpointSetting.value);
         EnableSnapshotsSetting.onChange.add(this.handleSnapshotsChange);
         this.handleSnapshotsChange(EnableSnapshotsSetting.value);
+        DebugModeSetting.onChange.add(this.handleDebugModeChange);
+        this.handleDebugModeChange(DebugModeSetting.value);
     }
 
     public get lastUpdate(): number {

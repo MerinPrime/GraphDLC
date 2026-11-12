@@ -8,6 +8,7 @@ export const enum DebugMode {
     SHOW_SIGNAL_PROPAGATION = 2,
     SHOW_UNUSED_ARROWS = 3,
     SHOW_PATHS = 4,
+    SHOW_CHANGES = 5,
 }
 
 const NameLocale = new I18nText(
@@ -60,6 +61,14 @@ const ShowPathsLocale = new I18nText(
     'Afficher les chemins',
 );
 
+const ShowChangesLocale = new I18nText(
+    'Show changes',
+    'Показывать изменения',
+    'Показувати зміни',
+    'Паказваць змены',
+    'Afficher les modifications',
+);
+
 export const DebugModeSetting = new SelectSetting<DebugMode>(
     'DebugMode',
     DebugMode.OFF,
@@ -90,6 +99,10 @@ export const DebugModeSetting = new SelectSetting<DebugMode>(
         {
             value: DebugMode.SHOW_PATHS,
             label: ShowPathsLocale,
+        },
+        {
+            value: DebugMode.SHOW_CHANGES,
+            label: ShowChangesLocale,
         },
     ],
 );

@@ -153,18 +153,18 @@ export class RawEngine extends BaseEngine<RawEngineTypes> {
     }
 
     protected override runTickInternal(): boolean {
+        this.updater.updateState(this.state);
         if (this.useDebugNodes) {
             this.storeActiveNodesData();
         }
-        this.updater.updateState(this.state);
         return this.state.breakPoint;
     }
 
     protected override runManyTicksInternal(ticksCount: number): boolean {
         if (this.useDebugNodes) {
             for (let i = 0; i < ticksCount; i++) {
-                this.storeActiveNodesData();
                 this.updater.updateState(this.state);
+                this.storeActiveNodesData();
                 if (this.state.breakPoint) return true;
             }
             return false;
@@ -182,7 +182,6 @@ export class RawEngine extends BaseEngine<RawEngineTypes> {
 
     public override resetDebugData(): void {
         this.debugStorage.reset();
-        this.debugLastActiveCount = 0;
     }
 
     public override getActiveNodeIndices(): Uint32Array {
@@ -196,11 +195,13 @@ export class RawEngine extends BaseEngine<RawEngineTypes> {
     public override reset(): void {
         super.reset();
         this.resetDebugData();
+        this.debugLastActiveCount = 0;
     }
 
     public override clear(): void {
         super.clear();
         this.resetDebugData();
+        this.debugLastActiveCount = 0;
     }
 
     public addCycle(cycle: GraphCycle): void {

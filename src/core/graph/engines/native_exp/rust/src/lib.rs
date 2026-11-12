@@ -273,15 +273,18 @@ pub extern "C" fn reset_export() {
     }
 
     state.tick = 0;
+    state.debug_active_nodes_stats = Default::default();
+    state.debug_active_nodes.clear();
+    state.debug_active_flags.clear();
 }
 
 #[no_mangle]
 pub extern "C" fn run_tick() -> bool {
     let state = get_state();
+    state.update_state();
     if state.debug_active_nodes_enabled {
         state.store_active_nodes_data();
     }
-    state.update_state();
     if !state.break_points.is_empty() {
         state.check_breakpoints();
     }
@@ -292,8 +295,8 @@ pub extern "C" fn run_tick() -> bool {
 #[inline(never)]
 fn run_many_ticks_debug(state: &mut state::GraphState, count: u32) -> bool {
     for _ in 0..count {
-        state.store_active_nodes_data();
         state.update_state();
+        state.store_active_nodes_data();
         if !state.break_points.is_empty() {
             state.check_breakpoints();
             if state.break_point {
@@ -912,7 +915,11 @@ mod tests {
 
         let state = get_state();
         state.has_paths = true;
-        state.time_wheel.schedule_active(0, true, state.tick);
+        update_node_state(
+            1, 0, NODE_TYPE_BUTTON, 0, 0, -1, 0, 0, 0, 1, 0, 0, -1, -1,
+        );
+        let state = get_state();
+        state.time_wheel.schedule_active(1, true, state.tick);
         assert_eq!(state.time_wheel.total_scheduled(), 1);
 
         run_tick();
@@ -923,6 +930,9 @@ mod tests {
         reset_debug_active_nodes_data();
         let reset_slice = unsafe { std::slice::from_raw_parts(ptr, 21) };
         assert_eq!(reset_slice[0], 0.0);
+        assert_eq!(get_debug_active_nodes_count(), 1);
+
+        reset_export();
         assert_eq!(get_debug_active_nodes_count(), 0);
 
         set_debug_active_nodes_enabled(false);

@@ -18,9 +18,8 @@ import { SignalPropagationDebuggerMode } from './modes/SignalPropagation';
 import type { RenderDebugColor } from './types';
 
 export class GraphDebugger implements IGraphListener {
-    private readonly modes: Record<
-        Exclude<DebugMode, DebugMode.OFF>,
-        DebuggerMode<any>
+    private readonly modes: Partial<
+        Record<Exclude<DebugMode, DebugMode.OFF>, DebuggerMode<any>>
     >;
 
     private activeMode: DebuggerMode<any> | null = null;
@@ -54,7 +53,9 @@ export class GraphDebugger implements IGraphListener {
         }
 
         this.activeMode =
-            newDebugMode === DebugMode.OFF ? null : this.modes[newDebugMode];
+            newDebugMode === DebugMode.OFF
+                ? null
+                : (this.modes[newDebugMode] ?? null);
 
         if (this.activeMode) this.activeMode.syncWithGraph(this.graph);
     }
