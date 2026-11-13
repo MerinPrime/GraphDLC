@@ -430,12 +430,13 @@ export class Graph {
     ): void {
         const oldType = node.type;
 
-        if (isTypeChange && !this.updater.isLoading) {
+        if (isTypeChange && !this.updater.isLoading && node.path === null) {
             this.engine.setNodeSignal(node.nodeIdx, NodeSignal.NONE);
         }
 
         applyMutation();
         this.updateNodeRelations(node);
+        this.updater.update(node);
 
         if (
             (isTypeChange && oldType !== node.type) ||
@@ -450,8 +451,6 @@ export class Graph {
                 this.updater.update(backNodes[i]);
             }
         }
-
-        this.updater.update(node);
 
         this._lastUpdate = Date.now();
     }
