@@ -161,7 +161,7 @@ export const PatchPlayerControls: IPatcher = (
                     if (_this.game.playing) this.setPause(true);
                     const rewindStep = !isCtrl
                         ? 1
-                        : [1, 1, 1, 1, 5, 20, 100, 500, 2000, 10000, 1][
+                        : [1, 1, 1, 1, 5, 20, 100, 500, 2000, 10000, 50000, 1][
                               _this.game.updateSpeedLevel
                           ];
                     engine.rewindToTick(tick - rewindStep);

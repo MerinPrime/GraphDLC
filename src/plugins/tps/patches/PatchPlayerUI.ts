@@ -25,7 +25,7 @@ export const PatchPlayerUI: IPatcher = (
                 const hasPause = PLATFORM === 'mobile';
                 this.speedController = new _UISpeedController.val(
                     document.body,
-                    11,
+                    12,
                     hasPause,
                     (e: number) => {
                         if (hasPause) {
@@ -38,11 +38,12 @@ export const PatchPlayerUI: IPatcher = (
                             '12',
                             '60',
                             '300',
-                            '1200',
-                            '6000',
-                            '30000',
-                            '120000',
-                            '600000',
+                            '1 200',
+                            '6 000',
+                            '30 000',
+                            '120 000',
+                            '600 000',
+                            '3 000 000',
                             'MAX',
                         ];
                         return `${TPS_LIMITS[e]} TPS`;
