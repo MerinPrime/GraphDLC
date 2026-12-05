@@ -237,6 +237,19 @@ impl PathState {
     }
 
     #[inline(always)]
+    pub fn has_in_flight(&mut self, tick: u64) -> bool {
+        let max_d = self.max_delay as u64;
+        if self.has_init_state && tick <= self.build_tick + max_d {
+            return true;
+        }
+        if self.input_active && self.last_on_tick != u64::MAX && tick <= self.last_on_tick + max_d {
+            return true;
+        }
+        self.prune(tick);
+        self.head < self.tail
+    }
+
+    #[inline(always)]
     pub fn was_node_active_before(&mut self, current_tick: u64, dist: u32, local_idx: u32) -> bool {
         if current_tick <= self.build_tick {
             return if self.has_init_state {

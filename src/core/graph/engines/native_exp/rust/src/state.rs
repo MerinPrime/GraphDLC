@@ -1397,6 +1397,19 @@ impl GraphState {
         }
     }
 
+    pub fn has_dead_end_in_flight(&mut self) -> bool {
+        if !self.has_paths {
+            return false;
+        }
+        let tick = self.tick;
+        for path in &mut self.paths {
+            if path.is_valid() && path.targets_count == 0 && path.has_in_flight(tick) {
+                return true;
+            }
+        }
+        false
+    }
+
     pub fn is_active_path_entry_for_source(&self, source_idx: u32, target_idx: u32) -> bool {
         let s_idx = source_idx as usize;
         if s_idx >= self.node_paths_count.len() {
@@ -1648,10 +1661,7 @@ impl GraphState {
         targets: &[PathTarget],
         internal_nodes: &[PathInternalNode],
     ) {
-        if internal_nodes.is_empty()
-            || targets.is_empty()
-            || (source_idx as usize) >= self.nodes.len()
-        {
+        if internal_nodes.is_empty() || (source_idx as usize) >= self.nodes.len() {
             return;
         }
 
@@ -1791,7 +1801,7 @@ impl GraphState {
                 }
             }
         }
-        if matched_targets.is_empty() {
+        if !targets.is_empty() && matched_targets.is_empty() {
             return;
         }
 

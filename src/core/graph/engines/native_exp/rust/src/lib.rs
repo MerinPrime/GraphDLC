@@ -401,7 +401,10 @@ pub extern "C" fn get_breakpoint(do_reset: bool) -> i32 {
 #[no_mangle]
 pub extern "C" fn is_changed() -> i32 {
     let state = get_state();
-    if !state.changed_nodes.is_empty() || state.time_wheel.has_pending() {
+    if !state.changed_nodes.is_empty()
+        || state.time_wheel.has_pending()
+        || state.has_dead_end_in_flight()
+    {
         1
     } else {
         0

@@ -93,7 +93,7 @@ export class PathManager implements IGraphListener {
             }
         }
 
-        return node.links.some((link) => link.type !== NodeType.EMPTY);
+        return true;
     }
 
     public dismantlePathsForNode(node: GraphNode): void {
@@ -327,11 +327,7 @@ export class PathManager implements IGraphListener {
             }
         }
 
-        if (
-            hasCycle ||
-            this.scratchNodes.length < MIN_PATH_NODES ||
-            this.scratchTargets.length === 0
-        ) {
+        if (hasCycle || this.scratchNodes.length < MIN_PATH_NODES) {
             return;
         }
 
