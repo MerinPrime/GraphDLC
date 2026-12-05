@@ -70,23 +70,35 @@ pub extern "C" fn update_node_state(
 
     let mut links = [0u32; 4];
     let mut detectors = [0u32; 4];
-    let safe_links_count = (links_count as usize).min(4);
-    let safe_detectors_count = (detectors_count as usize).min(4);
+    let mut safe_links_count = 0usize;
+    let mut safe_detectors_count = 0usize;
+    let raw_links_count = (links_count as usize).min(4);
+    let raw_detectors_count = (detectors_count as usize).min(4);
+    let has_active_paths = state.node_paths_count[node_idx as usize] > 0;
 
     unsafe {
         let ptr = STAGING_BUFFER.as_ptr();
-        for i in 0..safe_links_count {
-            links[i] = *ptr.add(i);
+        for i in 0..raw_links_count {
+            let l = *ptr.add(i);
+            if !has_active_paths || !state.is_active_path_entry_for_source(node_idx, l) {
+                links[safe_links_count] = l;
+                safe_links_count += 1;
+            }
         }
-        for i in 0..safe_detectors_count {
-            detectors[i] = *ptr.add(links_count as usize + i);
+        for i in 0..raw_detectors_count {
+            let d = *ptr.add(links_count as usize + i);
+            if !has_active_paths || !state.is_active_path_entry_for_source(node_idx, d) {
+                detectors[safe_detectors_count] = d;
+                safe_detectors_count += 1;
+            }
         }
     }
 
     state.update_node_back_links(node_idx, &links[..safe_links_count]);
 
     let existing_flags = state.nodes[node_idx as usize].flags;
-    let mut flags = existing_flags & (FLAG_IS_UPDATED | FLAG_IS_BLOCKED | FLAG_IS_BREAKPOINT | FLAG_IS_PATH_SOURCE);
+    let mut flags = existing_flags
+        & (FLAG_IS_UPDATED | FLAG_IS_BLOCKED | FLAG_IS_BREAKPOINT | FLAG_IS_PATH_SOURCE);
 
     let node = &mut state.nodes[node_idx as usize];
     node.set_type_id(node_type);
@@ -659,53 +671,7 @@ pub extern "C" fn set_node_signal_export(node_idx: u32, signal: u8) {
             cycle_state.write_bit(tick, cycle_offset);
         }
     } else if is_in_path {
-        let tick = state.tick;
-        let p_idx = path_idx as usize;
-        if p_idx < state.paths.len() {
-            let path = &mut state.paths[p_idx];
-            let targets_start = path.targets_start as usize;
-            let targets_count = path.targets_count as usize;
-
-            if signal == NODE_SIGNAL_ACTIVE {
-                let start = tick.saturating_sub(path_dist as u64);
-                let end = start + 1;
-                path.push_pulse(start, end);
-
-                for i in targets_start..(targets_start + targets_count) {
-                    let pt = state.all_path_targets[i];
-                    let target_node = pt.target_node;
-                    let target_delay = pt.delay;
-
-                    if target_delay >= path_dist {
-                        let rem_delay = (target_delay - path_dist) as u64;
-                        let on_tick = tick + rem_delay;
-                        let off_tick = on_tick + 1;
-
-                        state.time_wheel.schedule(target_node, 1, on_tick);
-                        state.time_wheel.schedule(target_node, -1, off_tick);
-                    }
-                }
-            } else {
-                let input_tick = tick.saturating_sub(path_dist as u64);
-                let was_removed = path.remove_pulse_at(input_tick);
-                if was_removed {
-                    for i in targets_start..(targets_start + targets_count) {
-                        let pt = state.all_path_targets[i];
-                        let target_node = pt.target_node;
-                        let target_delay = pt.delay;
-
-                        if target_delay >= path_dist {
-                            let rem_delay = (target_delay - path_dist) as u64;
-                            let on_tick = tick + rem_delay;
-                            let off_tick = on_tick + 1;
-
-                            state.time_wheel.cancel(target_node, true, on_tick);
-                            state.time_wheel.cancel(target_node, false, off_tick);
-                        }
-                    }
-                }
-            }
-        }
+        state.set_node_signal_in_path(node_idx, signal);
     } else {
         let n = &mut state.nodes[node_idx as usize];
         if n.signal != signal {
@@ -744,10 +710,7 @@ pub extern "C" fn on_path_build_export(
         for _ in 0..internal_count {
             let node_idx = *ptr.add(offset);
             let dist = *ptr.add(offset + 1);
-            internal.push(PathInternalNode {
-                node_idx,
-                dist,
-            });
+            internal.push(PathInternalNode { node_idx, dist });
             offset += 2;
         }
     }
@@ -791,12 +754,7 @@ pub extern "C" fn on_path_dismantle_export(
     }
 
     get_state().on_path_dismantle(
-        path_idx,
-        source_idx,
-        &internal,
-        &targets,
-        &links,
-        &detectors,
+        path_idx, source_idx, &internal, &targets, &links, &detectors,
     );
 }
 
@@ -912,9 +870,7 @@ mod tests {
         set_debug_active_nodes_enabled(true);
         assert!(is_debug_active_nodes_enabled());
 
-        update_node_state(
-            0, 0, NODE_TYPE_SOURCE, 1, 0, -1, 0, 0, 0, 0, 0, 0, -1, -1,
-        );
+        update_node_state(0, 0, NODE_TYPE_SOURCE, 1, 0, -1, 0, 0, 0, 0, 0, 0, -1, -1);
 
         run_tick();
 
@@ -928,9 +884,7 @@ mod tests {
 
         let state = get_state();
         state.has_paths = true;
-        update_node_state(
-            1, 0, NODE_TYPE_BUTTON, 0, 0, -1, 0, 0, 0, 1, 0, 0, -1, -1,
-        );
+        update_node_state(1, 0, NODE_TYPE_BUTTON, 0, 0, -1, 0, 0, 0, 1, 0, 0, -1, -1);
         let state = get_state();
         state.time_wheel.schedule_active(1, true, state.tick);
         assert_eq!(state.time_wheel.total_scheduled(), 1);

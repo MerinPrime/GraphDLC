@@ -2,22 +2,22 @@ use crate::chunk::Chunk;
 use crate::consts::*;
 use crate::cycle::CycleState;
 use crate::node::Node;
-use crate::path::{PathInternalNode, PathState, PathTarget};
+use crate::path::{PathInternalNode, PathState, PathTarget, PathTopologyNode};
 use crate::rng::random_bool;
-use crate::time_wheel::{TimeWheel, INLINE_BUCKET_CAP, WHEEL_MASK};
-use std::collections::HashSet;
+use crate::time_wheel::{TimeWheel, INLINE_BUCKET_CAP, WHEEL_MASK, WHEEL_SIZE};
+use std::collections::{HashMap, HashSet};
 
 const REQUEUE_MASK: u8 =
     FLAG_IS_UPDATED | FLAG_IS_ADDITIONAL_UPDATE | FLAG_IS_READ_HEAD | FLAG_IS_REQUEUE_TYPE;
 
-const fn build_state_lut() -> [u8; 8192] {
-    let mut lut = [NODE_SIGNAL_NONE; 8192];
+const fn build_state_lut() -> [u8; 16384] {
+    let mut lut = [NODE_SIGNAL_NONE; 16384];
     let mut t = 0usize;
     while t < 16 {
         let mut sig = 0usize;
         while sig < 4 {
             let mut sc = 0usize;
-            while sc < 8 {
+            while sc < 16 {
                 let cat = if sc == 0 {
                     0
                 } else if sc == 1 {
@@ -28,7 +28,7 @@ const fn build_state_lut() -> [u8; 8192] {
                     3
                 };
                 let type_and_sig = t | (sig << 8);
-                let idx = (type_and_sig << 3) | sc;
+                let idx = (type_and_sig << 4) | sc;
                 let sig_u8 = sig as u8;
                 lut[idx] = match t as u8 {
                     NODE_TYPE_PATH
@@ -114,7 +114,7 @@ const fn build_state_lut() -> [u8; 8192] {
     lut
 }
 
-static STATE_LUT: [u8; 8192] = build_state_lut();
+static STATE_LUT: [u8; 16384] = build_state_lut();
 
 #[derive(Clone, Copy)]
 pub struct NodeCold {
@@ -130,6 +130,7 @@ pub struct NodeCold {
     pub is_in_path: bool,
     pub path_idx: u32,
     pub path_distance: u32,
+    pub path_local_idx: u32,
 }
 
 pub const DEFAULT_NODE_COLD: NodeCold = NodeCold {
@@ -145,6 +146,7 @@ pub const DEFAULT_NODE_COLD: NodeCold = NodeCold {
     is_in_path: false,
     path_idx: u32::MAX,
     path_distance: 0,
+    path_local_idx: 0,
 };
 
 #[repr(C)]
@@ -184,7 +186,7 @@ pub struct DebugActiveNodesStats {
 pub struct GraphState {
     pub nodes: Vec<Node>,
     pub node_links: Vec<[u32; 4]>,
-    pub node_paths: Vec<[u32; 4]>,
+    pub node_paths: Vec<[u32; 8]>,
     pub node_paths_count: Vec<u8>,
     pub cold_nodes: Vec<NodeCold>,
     pub chunks: Vec<Chunk>,
@@ -194,6 +196,7 @@ pub struct GraphState {
     pub has_paths: bool,
     pub paths: Vec<PathState>,
     pub all_path_targets: Vec<PathTarget>,
+    pub dead_path_targets: usize,
     pub time_wheel: TimeWheel,
     pub seed: u32,
     pub tick: u64,
@@ -252,6 +255,7 @@ impl GraphState {
             has_paths: false,
             paths: Vec::with_capacity(64),
             all_path_targets: Vec::with_capacity(4096),
+            dead_path_targets: 0,
             time_wheel: TimeWheel::new(),
             seed: 0,
             tick: 0,
@@ -290,6 +294,7 @@ impl GraphState {
         self.has_paths = false;
         self.paths.clear();
         self.all_path_targets.clear();
+        self.dead_path_targets = 0;
         self.time_wheel.clear();
         self.tick = 0;
         self.break_points.clear();
@@ -450,7 +455,7 @@ impl GraphState {
                 detectors_count: 0,
             });
             self.node_links.resize(count, [0u32; 4]);
-            self.node_paths.resize(count, [0u32; 4]);
+            self.node_paths.resize(count, [0u32; 8]);
             self.node_paths_count.resize(count, 0);
             self.cold_nodes.resize(count, DEFAULT_NODE_COLD);
             if self.render_signals.len() < count {
@@ -553,13 +558,14 @@ impl GraphState {
         if cold.is_in_path {
             let path_idx = cold.path_idx as usize;
             let path_dist = cold.path_distance;
+            let path_local_idx = cold.path_local_idx;
             if path_idx < self.paths.len() {
                 let path_state = unsafe {
                     let ptr = self.paths.as_ptr().add(path_idx) as *mut PathState;
                     &mut *ptr
                 };
                 if path_state.is_valid() {
-                    let is_active = path_state.is_signal_active_at(self.tick, path_dist);
+                    let is_active = path_state.node_signal_at(self.tick, path_dist, path_local_idx);
                     if is_active {
                         return NODE_SIGNAL_ACTIVE;
                     }
@@ -608,7 +614,10 @@ impl GraphState {
     pub fn update_node_back_links(&mut self, node_idx: u32, new_links: &[u32]) {
         let (old_links, old_count) = if (node_idx as usize) < self.nodes.len() {
             let node = &self.nodes[node_idx as usize];
-            (self.node_links[node_idx as usize], node.links_count as usize)
+            (
+                self.node_links[node_idx as usize],
+                node.links_count as usize,
+            )
         } else {
             ([0u32; 4], 0)
         };
@@ -725,6 +734,7 @@ impl GraphState {
                             }
                         }
                         bucket.spill.clear();
+                        bucket.spill_owners.clear();
                     }
                     bucket.len = 0;
                 }
@@ -846,28 +856,33 @@ impl GraphState {
                                 }
                             }
                         }
+                    }
 
-                        if HAS_PATHS && (flags & FLAG_IS_PATH_SOURCE) != 0 {
-                            let count =
-                                unsafe { *node_paths_count_ptr.add(node_idx as usize) } as usize;
-                            let paths = unsafe { &*node_paths_ptr.add(node_idx as usize) };
-                            let delta = if is_active { 1u32 } else { 0xFFu32 };
-                            for k in 0..count {
-                                let path_idx = paths[k];
-                                let path =
-                                    unsafe { self.paths.get_unchecked_mut(path_idx as usize) };
-                                if path.input_active == is_active {
-                                    continue;
-                                }
-                                path.record_edge(tick, is_active);
-                                let start = path.targets_start as usize;
-                                let end = start + path.targets_count as usize;
-                                for i in start..end {
-                                    let pt = unsafe { *all_path_targets_ptr.add(i) };
-                                    let slot = (((tick as usize).wrapping_add(pt.delay as usize))) & WHEEL_MASK;
-                                    let value = (pt.target_node << 8) | delta;
-                                    self.time_wheel.schedule_raw(slot, value);
-                                }
+                    if HAS_PATHS && (flags & FLAG_IS_PATH_SOURCE) != 0 {
+                        let count =
+                            unsafe { *node_paths_count_ptr.add(node_idx as usize) } as usize;
+                        let paths = unsafe { &*node_paths_ptr.add(node_idx as usize) };
+                        for k in 0..count {
+                            let path_idx = paths[k];
+                            let path = unsafe { self.paths.get_unchecked_mut(path_idx as usize) };
+                            let is_on = if path.is_detector_entry {
+                                signal != NODE_SIGNAL_NONE
+                            } else {
+                                is_active
+                            };
+                            if path.input_active == is_on {
+                                continue;
+                            }
+                            path.record_edge(tick, is_on);
+                            let delta = if is_on { 1u32 } else { 0xFFu32 };
+                            let start = path.targets_start as usize;
+                            let end = start + path.targets_count as usize;
+                            for i in start..end {
+                                let pt = unsafe { *all_path_targets_ptr.add(i) };
+                                let slot =
+                                    ((tick as usize).wrapping_add(pt.delay as usize)) & WHEEL_MASK;
+                                let value = (pt.target_node << 8) | delta;
+                                self.time_wheel.schedule_raw_owned(slot, value, path_idx);
                             }
                         }
                     }
@@ -964,7 +979,7 @@ impl GraphState {
                 let last_signal = (dword >> 24) as u8;
                 let signals_count = node.signals_count;
 
-                let lut_index = ((type_and_signal as usize) << 3) | (signals_count as usize);
+                let lut_index = ((type_and_signal as usize) << 4) | (signals_count as usize);
                 let signal = if (flags
                     & (FLAG_IS_READ_HEAD | FLAG_IS_REQUEUE_TYPE | FLAG_IS_BLOCKED))
                     == 0
@@ -988,7 +1003,13 @@ impl GraphState {
                         cycle_state.get_bit(tick, cold.cycle_offset) as u8
                     }
                 } else if (dword >> 8) as u8 == NODE_TYPE_RANDOM {
-                    if signals_count > 0 && random_bool(self.seed, self.cold_nodes[node_idx as usize].pos_hash, tick as u32) {
+                    if signals_count > 0
+                        && random_bool(
+                            self.seed,
+                            self.cold_nodes[node_idx as usize].pos_hash,
+                            tick as u32,
+                        )
+                    {
                         NODE_SIGNAL_ACTIVE
                     } else {
                         NODE_SIGNAL_NONE
@@ -1070,7 +1091,12 @@ impl GraphState {
             }
 
             if node.node_type == NODE_TYPE_RANDOM {
-                return if signals_count > 0 && random_bool(self.seed, self.cold_nodes[node_idx as usize].pos_hash, tick as u32) {
+                return if signals_count > 0
+                    && random_bool(
+                        self.seed,
+                        self.cold_nodes[node_idx as usize].pos_hash,
+                        tick as u32,
+                    ) {
                     NODE_SIGNAL_ACTIVE
                 } else {
                     NODE_SIGNAL_NONE
@@ -1078,7 +1104,7 @@ impl GraphState {
             }
         }
 
-        let lut_index = ((node.type_and_signal() as usize) << 3) | (signals_count as usize);
+        let lut_index = ((node.type_and_signal() as usize) << 4) | (signals_count as usize);
         unsafe { *STATE_LUT.get_unchecked(lut_index) }
     }
 
@@ -1103,12 +1129,27 @@ impl GraphState {
 
         if is_detector {
             if let Some(detected_idx) = self.detected_links[node_idx as usize] {
-                let detected_signal = self.nodes[detected_idx as usize].signal;
-                signals_count = if detected_signal != NODE_SIGNAL_NONE {
-                    1
+                let det_cold = &self.cold_nodes[detected_idx as usize];
+                let is_on = if det_cold.is_in_path {
+                    let path_idx = det_cold.path_idx as usize;
+                    if path_idx < self.paths.len() {
+                        let path = unsafe {
+                            let ptr = self.paths.as_ptr().add(path_idx) as *mut PathState;
+                            &mut *ptr
+                        };
+                        path.is_valid()
+                            && path.was_node_active_before(
+                                self.tick,
+                                det_cold.path_distance,
+                                det_cold.path_local_idx,
+                            )
+                    } else {
+                        false
+                    }
                 } else {
-                    0
+                    self.nodes[detected_idx as usize].signal != NODE_SIGNAL_NONE
                 };
+                signals_count = is_on as u8;
             }
         }
 
@@ -1128,13 +1169,15 @@ impl GraphState {
             let back_last_signal = if cold.is_in_path {
                 let path_idx = cold.path_idx as usize;
                 let path_dist = cold.path_distance;
+                let path_local_idx = cold.path_local_idx;
                 if path_idx < self.paths.len() {
                     let path = unsafe {
                         let ptr = self.paths.as_ptr().add(path_idx) as *mut PathState;
                         &mut *ptr
                     };
-                    let check_tick = self.tick.saturating_sub(1);
-                    if path.is_valid() && path.is_signal_active_at(check_tick, path_dist) {
+                    if path.is_valid()
+                        && path.was_node_active_before(self.tick, path_dist, path_local_idx)
+                    {
                         NODE_SIGNAL_ACTIVE
                     } else {
                         NODE_SIGNAL_NONE
@@ -1354,6 +1397,249 @@ impl GraphState {
         }
     }
 
+    pub fn is_active_path_entry_for_source(&self, source_idx: u32, target_idx: u32) -> bool {
+        let s_idx = source_idx as usize;
+        if s_idx >= self.node_paths_count.len() {
+            return false;
+        }
+        let cnt = self.node_paths_count[s_idx] as usize;
+        for i in 0..cnt {
+            let p_idx = self.node_paths[s_idx][i] as usize;
+            if p_idx < self.paths.len() && self.paths[p_idx].is_valid() {
+                let path = &self.paths[p_idx];
+                let e_cnt = path.entry_nodes_count as usize;
+                for j in 0..e_cnt {
+                    if path.entry_nodes[j] == target_idx {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    fn compact_path_targets(&mut self) {
+        let mut new_targets =
+            Vec::with_capacity(self.all_path_targets.len() - self.dead_path_targets);
+        for path in &mut self.paths {
+            if !path.is_valid() {
+                continue;
+            }
+            let old_start = path.targets_start as usize;
+            let count = path.targets_count as usize;
+            let new_start = new_targets.len() as u32;
+            new_targets.extend_from_slice(&self.all_path_targets[old_start..old_start + count]);
+            path.targets_start = new_start;
+        }
+        self.all_path_targets = new_targets;
+        self.dead_path_targets = 0;
+    }
+
+    fn schedule_path_initial_events(&mut self, path_idx: u32, source_was_on: bool) {
+        let current_tick = self.tick;
+        let idx = path_idx as usize;
+        let targets_start = self.paths[idx].targets_start as usize;
+        let targets_count = self.paths[idx].targets_count as usize;
+        let has_init = self.paths[idx].has_init_state;
+
+        if !has_init && !source_was_on {
+            return;
+        }
+
+        for t_i in 0..targets_count {
+            let pt = self.all_path_targets[targets_start + t_i];
+            let leaf_local_idx = self.paths[idx].target_leaves[t_i] as usize;
+            let d = self.paths[idx].topology[leaf_local_idx].dist as u64;
+            let mut prev = if has_init {
+                self.paths[idx].topology[leaf_local_idx].init_last
+            } else {
+                false
+            };
+
+            if has_init {
+                let mut cur_local = leaf_local_idx;
+                for m in 0..d {
+                    let cur = self.paths[idx].topology[cur_local].init_sig;
+                    if cur != prev {
+                        self.time_wheel.schedule_for_path(
+                            path_idx,
+                            pt.target_node,
+                            cur,
+                            current_tick + m,
+                        );
+                        prev = cur;
+                    }
+                    cur_local = self.paths[idx].topology[cur_local].parent_local_idx as usize;
+                }
+            }
+
+            if source_was_on != prev {
+                self.time_wheel.schedule_for_path(
+                    path_idx,
+                    pt.target_node,
+                    source_was_on,
+                    current_tick + d,
+                );
+            }
+        }
+    }
+
+    fn reconcile_target_node(&mut self, node_idx: u32) {
+        let idx = node_idx as usize;
+        if idx >= self.nodes.len() || self.cold_nodes[idx].is_in_path {
+            return;
+        }
+        let node_type = self.nodes[idx].type_id();
+        if node_type == NODE_TYPE_EMPTY {
+            return;
+        }
+        let is_detector = node_type == NODE_TYPE_DETECTOR;
+
+        let mut signals_count = 0u8;
+        let mut blocked_count = 0u8;
+
+        if is_detector {
+            if let Some(detected_idx) = self.detected_links[idx] {
+                let det_cold = &self.cold_nodes[detected_idx as usize];
+                let is_on = if det_cold.is_in_path {
+                    let p_idx = det_cold.path_idx as usize;
+                    if p_idx < self.paths.len() && self.paths[p_idx].is_valid() {
+                        let path = unsafe {
+                            let ptr = self.paths.as_ptr().add(p_idx) as *mut PathState;
+                            &mut *ptr
+                        };
+                        path.was_node_active_before(
+                            self.tick,
+                            det_cold.path_distance,
+                            det_cold.path_local_idx,
+                        )
+                    } else {
+                        false
+                    }
+                } else {
+                    self.nodes[detected_idx as usize].last_signal != NODE_SIGNAL_NONE
+                };
+                signals_count = is_on as u8;
+            }
+        }
+
+        let back_links = &self.back_links[idx];
+        for &back_idx in back_links {
+            let back_node = &self.nodes[back_idx as usize];
+            let cold = &self.cold_nodes[back_idx as usize];
+            let head_type = cold.head_type;
+            if head_type != CYCLE_HEAD_TYPE_NONE && head_type != CYCLE_HEAD_TYPE_READ {
+                continue;
+            }
+
+            let back_last_signal = if cold.is_in_path {
+                let p_idx = cold.path_idx as usize;
+                if p_idx < self.paths.len() && self.paths[p_idx].is_valid() {
+                    let path = unsafe {
+                        let ptr = self.paths.as_ptr().add(p_idx) as *mut PathState;
+                        &mut *ptr
+                    };
+                    if path.was_node_active_before(
+                        self.tick,
+                        cold.path_distance,
+                        cold.path_local_idx,
+                    ) {
+                        NODE_SIGNAL_ACTIVE
+                    } else {
+                        NODE_SIGNAL_NONE
+                    }
+                } else {
+                    NODE_SIGNAL_NONE
+                }
+            } else {
+                back_node.last_signal
+            };
+
+            if back_last_signal == NODE_SIGNAL_ACTIVE {
+                let is_blocker = back_node.type_id() == NODE_TYPE_BLOCKER;
+                if is_blocker && cold.blocked_link == node_idx {
+                    blocked_count += 1;
+                } else if !is_detector {
+                    signals_count += 1;
+                }
+            }
+        }
+
+        let n = &mut self.nodes[idx];
+        if n.signals_count != signals_count || n.blocked_count != blocked_count {
+            n.signals_count = signals_count;
+            n.blocked_count = blocked_count;
+            if blocked_count > 0 {
+                n.flags |= FLAG_IS_BLOCKED;
+            } else {
+                n.flags &= !FLAG_IS_BLOCKED;
+            }
+            n.flags |= FLAG_IS_UPDATED;
+            self.mark_node_as_changed_non_temp(node_idx);
+        }
+    }
+
+    pub fn set_node_signal_in_path(&mut self, node_idx: u32, signal: u8) {
+        let cold = self.cold_nodes[node_idx as usize];
+        let path_idx = cold.path_idx;
+        let p_idx = path_idx as usize;
+        if p_idx >= self.paths.len() || !self.paths[p_idx].is_valid() {
+            return;
+        }
+
+        let target_local = cold.path_local_idx as usize;
+        let new_active = signal == NODE_SIGNAL_ACTIVE;
+        let current_tick = self.tick;
+
+        let cur_active =
+            self.paths[p_idx].node_signal_at(current_tick, cold.path_distance, cold.path_local_idx);
+        if cur_active == new_active {
+            return;
+        }
+
+        let topo_len = self.paths[p_idx].topology.len();
+        let mut materialized = Vec::with_capacity(topo_len);
+        for i in 0..topo_len {
+            let d = self.paths[p_idx].topology[i].dist;
+            let sig = self.paths[p_idx].node_signal_at(current_tick, d, i as u32);
+            let last = self.paths[p_idx].was_node_active_before(current_tick, d, i as u32);
+            materialized.push((sig, last));
+        }
+
+        let source_idx = self.paths[p_idx].source_idx;
+        let is_detector_entry = self.paths[p_idx].is_detector_entry;
+        let source_was_on = if (source_idx as usize) < self.nodes.len() {
+            let s = self.nodes[source_idx as usize].last_signal;
+            if is_detector_entry {
+                s != NODE_SIGNAL_NONE
+            } else {
+                s == NODE_SIGNAL_ACTIVE
+            }
+        } else {
+            false
+        };
+
+        let path = &mut self.paths[p_idx];
+        for i in 0..topo_len {
+            path.topology[i].init_sig = materialized[i].0;
+            path.topology[i].init_last = materialized[i].1;
+        }
+        path.topology[target_local].init_sig = new_active;
+        path.build_tick = current_tick;
+        path.head = 0;
+        path.tail = 0;
+        path.has_init_state = path.topology.iter().any(|n| n.init_sig || n.init_last);
+        path.input_active = source_was_on;
+        path.last_on_tick = if source_was_on {
+            current_tick
+        } else {
+            u64::MAX
+        };
+
+        self.time_wheel.cancel_all_for_path(path_idx);
+        self.schedule_path_initial_events(path_idx, source_was_on);
+    }
+
     pub fn on_path_build(
         &mut self,
         path_idx: u32,
@@ -1362,66 +1648,211 @@ impl GraphState {
         targets: &[PathTarget],
         internal_nodes: &[PathInternalNode],
     ) {
-        self.has_paths = true;
+        if internal_nodes.is_empty()
+            || targets.is_empty()
+            || (source_idx as usize) >= self.nodes.len()
+        {
+            return;
+        }
+
         let idx = path_idx as usize;
+        if idx < self.paths.len() && self.paths[idx].is_valid() {
+            self.time_wheel.cancel_all_for_path(path_idx);
+            self.dead_path_targets += self.paths[idx].targets_count as usize;
+            self.paths[idx] = PathState::empty();
+        }
+
+        let mut internal_map = HashMap::with_capacity(internal_nodes.len());
+        let mut computed_max_delay = max_delay;
+        for (local_i, &node) in internal_nodes.iter().enumerate() {
+            let n_idx = node.node_idx as usize;
+            if node.dist == 0
+                || node.node_idx == source_idx
+                || n_idx >= self.nodes.len()
+                || self.cold_nodes[n_idx].is_in_path
+            {
+                return;
+            }
+            if internal_map.insert(node.node_idx, local_i).is_some() {
+                return;
+            }
+            if node.dist > computed_max_delay {
+                computed_max_delay = node.dist;
+            }
+        }
+
+        let source_type = self.nodes[source_idx as usize].type_id();
+        let source_blocked_link = self.cold_nodes[source_idx as usize].blocked_link;
+        let mut entry_nodes = [0u32; 4];
+        let mut entry_nodes_count = 0usize;
+        let mut is_detector_entry = false;
+
+        for &node in internal_nodes {
+            if node.dist == 1 {
+                if source_type == NODE_TYPE_BLOCKER && node.node_idx == source_blocked_link {
+                    return;
+                }
+                let node_is_det = self.nodes[node.node_idx as usize].type_id()
+                    == NODE_TYPE_DETECTOR
+                    && self.detected_links[node.node_idx as usize] == Some(source_idx)
+                    && source_type != NODE_TYPE_BLOCKER;
+                if entry_nodes_count == 0 {
+                    is_detector_entry = node_is_det;
+                } else if is_detector_entry != node_is_det {
+                    return;
+                }
+                if entry_nodes_count < 4 {
+                    entry_nodes[entry_nodes_count] = node.node_idx;
+                    entry_nodes_count += 1;
+                }
+            }
+        }
+        if entry_nodes_count == 0 {
+            return;
+        }
+
+        let mut topology = Vec::with_capacity(internal_nodes.len());
+        let mut has_any_init = false;
+        for &node in internal_nodes {
+            let n_idx = node.node_idx as usize;
+            let parent_local_idx = if node.dist == 1 {
+                u32::MAX
+            } else if self.nodes[n_idx].type_id() == NODE_TYPE_DETECTOR {
+                self.detected_links[n_idx]
+                    .and_then(|p| internal_map.get(&p).copied())
+                    .map(|v| v as u32)
+                    .unwrap_or(u32::MAX)
+            } else {
+                let mut found = u32::MAX;
+                for &b in &self.back_links[n_idx] {
+                    if let Some(&b_local) = internal_map.get(&b) {
+                        if internal_nodes[b_local].dist + 1 == node.dist {
+                            found = b_local as u32;
+                            break;
+                        }
+                    }
+                }
+                found
+            };
+            if node.dist > 1 && parent_local_idx == u32::MAX {
+                return;
+            }
+            let n = &self.nodes[n_idx];
+            let init_sig = n.signal == NODE_SIGNAL_ACTIVE;
+            let init_last = n.last_signal == NODE_SIGNAL_ACTIVE;
+            if init_sig || init_last {
+                has_any_init = true;
+            }
+            topology.push(PathTopologyNode {
+                node_idx: node.node_idx,
+                parent_local_idx,
+                dist: node.dist,
+                init_sig,
+                init_last,
+            });
+        }
+
+        let mut physical_exits: Vec<(u32, u32, u32)> = Vec::with_capacity(targets.len());
+        for (local_i, &node) in internal_nodes.iter().enumerate() {
+            let n_idx = node.node_idx as usize;
+            let l_cnt = self.nodes[n_idx].links_count as usize;
+            for k in 0..l_cnt {
+                let target = self.node_links[n_idx][k];
+                if !internal_map.contains_key(&target) {
+                    physical_exits.push((local_i as u32, target, node.dist));
+                }
+            }
+            let d_cnt = self.nodes[n_idx].detectors_count as usize;
+            for k in 0..d_cnt {
+                let det = self.cold_nodes[n_idx].detectors[k];
+                if !internal_map.contains_key(&det) {
+                    physical_exits.push((local_i as u32, det, node.dist));
+                }
+            }
+        }
+
+        let mut used_exit = vec![false; physical_exits.len()];
+        let mut matched_targets = Vec::with_capacity(targets.len());
+        let mut target_leaves = Vec::with_capacity(targets.len());
+        for &pt in targets {
+            debug_assert!((pt.delay as usize) < WHEEL_SIZE);
+            if pt.delay == 0 {
+                continue;
+            }
+            for (e_i, &(leaf_local, exit_target, exit_dist)) in physical_exits.iter().enumerate() {
+                if !used_exit[e_i] && exit_target == pt.target_node && exit_dist == pt.delay {
+                    used_exit[e_i] = true;
+                    matched_targets.push(pt);
+                    target_leaves.push(leaf_local);
+                    if pt.delay > computed_max_delay {
+                        computed_max_delay = pt.delay;
+                    }
+                    break;
+                }
+            }
+        }
+        if matched_targets.is_empty() {
+            return;
+        }
+
+        self.has_paths = true;
         if idx >= self.paths.len() {
             self.paths.resize_with(idx + 1, PathState::empty);
         }
 
         let targets_start = self.all_path_targets.len() as u32;
-        let targets_count = targets.len() as u32;
-        self.all_path_targets.extend_from_slice(targets);
+        let targets_count = matched_targets.len() as u32;
+        self.all_path_targets.extend_from_slice(&matched_targets);
+
+        let src_last = self.nodes[source_idx as usize].last_signal;
+        let source_was_on = if is_detector_entry {
+            src_last != NODE_SIGNAL_NONE
+        } else {
+            src_last == NODE_SIGNAL_ACTIVE
+        };
 
         let mut path_state = PathState::new(
             path_idx,
             source_idx,
-            max_delay,
+            computed_max_delay,
             targets_start,
             targets_count,
         );
+        path_state.build_tick = self.tick;
+        path_state.is_detector_entry = is_detector_entry;
+        path_state.has_init_state = has_any_init;
+        path_state.entry_nodes = entry_nodes;
+        path_state.entry_nodes_count = entry_nodes_count as u8;
+        path_state.input_active = source_was_on;
+        path_state.last_on_tick = if source_was_on { self.tick } else { u64::MAX };
+        path_state.topology = topology;
+        path_state.target_leaves = target_leaves;
 
-        if (source_idx as usize) < self.node_paths.len() {
-            let cnt = self.node_paths_count[source_idx as usize] as usize;
+        let s_idx = source_idx as usize;
+        if s_idx < self.node_paths.len() {
+            let cnt = self.node_paths_count[s_idx] as usize;
             let mut found = false;
             for i in 0..cnt {
-                if self.node_paths[source_idx as usize][i] == path_idx {
+                if self.node_paths[s_idx][i] == path_idx {
                     found = true;
                     break;
                 }
             }
-            if !found && cnt < 4 {
-                self.node_paths[source_idx as usize][cnt] = path_idx;
-                self.node_paths_count[source_idx as usize] += 1;
+            if !found && cnt < 8 {
+                self.node_paths[s_idx][cnt] = path_idx;
+                self.node_paths_count[s_idx] += 1;
             }
         }
-        if (source_idx as usize) < self.nodes.len() {
-            self.nodes[source_idx as usize].flags |= FLAG_IS_PATH_SOURCE;
-        }
+        self.nodes[s_idx].flags |= FLAG_IS_PATH_SOURCE;
 
-        let mut first_nodes = [0u32; 4];
-        let mut first_nodes_count = 0usize;
-        for &node in internal_nodes {
-            if node.dist == 1 && first_nodes_count < 4 {
-                first_nodes[first_nodes_count] = node.node_idx;
-                first_nodes_count += 1;
-            }
-        }
-
-        if (source_idx as usize) < self.nodes.len() {
-            let source_links = &mut self.node_links[source_idx as usize];
-            let source_node = &mut self.nodes[source_idx as usize];
+        {
+            let source_links = &mut self.node_links[s_idx];
+            let source_node = &mut self.nodes[s_idx];
             let mut new_links = [0u32; 4];
             let mut new_count = 0;
             for i in 0..source_node.links_count as usize {
                 let l = source_links[i];
-                let mut found = false;
-                for j in 0..first_nodes_count {
-                    if first_nodes[j] == l {
-                        found = true;
-                        break;
-                    }
-                }
-                if !found {
+                if !entry_nodes[..entry_nodes_count].contains(&l) {
                     new_links[new_count] = l;
                     new_count += 1;
                 }
@@ -1429,12 +1860,12 @@ impl GraphState {
             *source_links = new_links;
             source_node.links_count = new_count as u8;
 
-            let cold = &mut self.cold_nodes[source_idx as usize];
+            let cold = &mut self.cold_nodes[s_idx];
             let mut new_detectors = [0u32; 4];
             let mut new_det_count = 0;
             for i in 0..source_node.detectors_count as usize {
                 let d = cold.detectors[i];
-                if !first_nodes[..first_nodes_count].contains(&d) {
+                if !entry_nodes[..entry_nodes_count].contains(&d) {
                     new_detectors[new_det_count] = d;
                     new_det_count += 1;
                 }
@@ -1443,190 +1874,45 @@ impl GraphState {
             source_node.detectors_count = new_det_count as u8;
         }
 
-        for i in 0..first_nodes_count {
-            let fn_idx = first_nodes[i];
-            if (fn_idx as usize) < self.back_links.len() {
-                self.back_links[fn_idx as usize].retain(|&x| x != source_idx);
+        for i in 0..entry_nodes_count {
+            let fn_idx = entry_nodes[i] as usize;
+            if fn_idx < self.back_links.len() {
+                self.back_links[fn_idx].retain(|&x| x != source_idx);
             }
         }
 
-        let (source_was_active, source_is_active) = if (source_idx as usize) < self.nodes.len() {
-            let n = &self.nodes[source_idx as usize];
-            (n.last_signal == NODE_SIGNAL_ACTIVE, n.signal == NODE_SIGNAL_ACTIVE)
-        } else {
-            (false, false)
-        };
+        self.changed_nodes.retain(|x| !internal_map.contains_key(x));
+        self.temp_changed_nodes
+            .retain(|x| !internal_map.contains_key(x));
 
-        let mut has_active = source_was_active && source_is_active;
-        let mut max_internal_dist = 0usize;
-        for &node in internal_nodes {
-            let dist_usize = node.dist as usize;
-            if dist_usize > max_internal_dist {
-                max_internal_dist = dist_usize;
-            }
-            if (node.node_idx as usize) < self.nodes.len()
-                && self.nodes[node.node_idx as usize].signal == NODE_SIGNAL_ACTIVE
-            {
-                has_active = true;
-            }
-        }
-
-        let mut dist_active = Vec::new();
-        if has_active {
-            dist_active.resize(max_internal_dist + 1, false);
-            if source_was_active && source_is_active {
-                dist_active[0] = true;
-            }
-            for &node in internal_nodes {
-                if (node.node_idx as usize) < self.nodes.len()
-                    && self.nodes[node.node_idx as usize].signal == NODE_SIGNAL_ACTIVE
-                {
-                    dist_active[node.dist as usize] = true;
-                }
-            }
-        }
-
-        let targets_delivered: Vec<bool> = targets
-            .iter()
-            .map(|pt| {
-                for node in internal_nodes {
-                    if node.dist == pt.delay {
-                        let n_idx = node.node_idx as usize;
-                        let count = self.nodes[n_idx].links_count as usize;
-                        if self.node_links[n_idx][..count].contains(&pt.target_node) {
-                            return self.nodes[n_idx].last_signal == NODE_SIGNAL_ACTIVE;
-                        }
-                    }
-                }
-                false
-            })
-            .collect();
-
-        let mut internal_set = HashSet::new();
-        for &node in internal_nodes {
-            internal_set.insert(node.node_idx);
-        }
-
-        for &node in internal_nodes {
-            let node_idx = node.node_idx as usize;
-            let last_sig = self.nodes[node_idx].last_signal;
-            let sig = self.nodes[node_idx].signal;
-            let count = self.nodes[node_idx].links_count as usize;
-            let links = &self.node_links[node_idx][..count];
-
-            if last_sig == NODE_SIGNAL_ACTIVE && sig == NODE_SIGNAL_NONE {
-                for &link in links {
-                    if !internal_set.contains(&link) {
-                        self.time_wheel.schedule(link, -1, self.tick);
-                    }
-                }
-            }
-        }
-
-        for &node in internal_nodes {
+        for (local_i, &node) in internal_nodes.iter().enumerate() {
             let node_idx = node.node_idx;
-            let dist = node.dist;
-            let chunk_idx = {
-                let n = &mut self.nodes[node_idx as usize];
-                n.flags &= !(FLAG_IS_CHANGED | FLAG_IS_UPDATED);
-                let word = (node_idx >> 6) as usize;
-                let bit = 1u64 << (node_idx & 63);
-                if word < self.in_changed_list.len() && (self.in_changed_list[word] & bit) != 0 {
-                    self.in_changed_list[word] &= !bit;
-                    if let Some(pos) = self.changed_nodes.iter().position(|&x| x == node_idx) {
-                        self.changed_nodes.swap_remove(pos);
-                    }
-                }
-                n.signal = NODE_SIGNAL_NONE;
-                n.last_signal = NODE_SIGNAL_NONE;
-                n.signals_count = 0;
-                self.cold_nodes[node_idx as usize].chunk_idx
-            };
+            let n_idx = node_idx as usize;
+            let word = (node_idx >> 6) as usize;
+            let bit = 1u64 << (node_idx & 63);
+            if word < self.in_changed_list.len() {
+                self.in_changed_list[word] &= !bit;
+            }
+            let n = &mut self.nodes[n_idx];
+            n.flags &= !(FLAG_IS_CHANGED | FLAG_IS_UPDATED);
+            n.signal = NODE_SIGNAL_NONE;
+            n.last_signal = NODE_SIGNAL_NONE;
+            n.signals_count = 0;
 
-            let cold = &mut self.cold_nodes[node_idx as usize];
+            let cold = &mut self.cold_nodes[n_idx];
             cold.is_in_path = true;
             cold.path_idx = path_idx;
-            cold.path_distance = dist;
+            cold.path_distance = node.dist;
+            cold.path_local_idx = local_i as u32;
+            let chunk_idx = cold.chunk_idx;
 
-            self.make_dirty_chunk(chunk_idx);
-        }
-
-        let current_tick = self.tick;
-
-        if has_active {
-            let mut d_cont = 0usize;
-            if dist_active[0] {
-                while d_cont < max_internal_dist && dist_active[d_cont + 1] {
-                    d_cont += 1;
-                }
-                path_state.record_edge(self.tick, true);
-                path_state.last_on_tick = self.tick.saturating_sub(d_cont as u64);
-
-                for (t_idx, &pt) in targets.iter().enumerate() {
-                    let delay = pt.delay as u64;
-                    let target_node = pt.target_node;
-                    let on_tick = path_state.last_on_tick + delay;
-
-                    let already_delivered = targets_delivered[t_idx];
-
-                    let should_schedule_on = if on_tick > current_tick {
-                        true
-                    } else if on_tick == current_tick {
-                        !already_delivered
-                    } else {
-                        false
-                    };
-
-                    if should_schedule_on {
-                        self.time_wheel.schedule(target_node, 1, on_tick);
-                    }
-                }
-            }
-
-            let mut d = if dist_active[0] { d_cont + 1 } else { 1 };
-            while d <= max_internal_dist {
-                if dist_active[d] {
-                    let d_start = d;
-                    while d <= max_internal_dist && dist_active[d] {
-                        d += 1;
-                    }
-                    let d_end = d - 1;
-
-                    let start = current_tick.saturating_sub(d_end as u64);
-                    let end = current_tick.saturating_sub(d_start as u64) + 1;
-                    path_state.push_pulse(start, end);
-
-                    for (t_idx, &pt) in targets.iter().enumerate() {
-                        let delay = pt.delay as u64;
-                        let target_node = pt.target_node;
-                        let on_tick = start + delay;
-                        let off_tick = end + delay;
-
-                        let already_delivered = targets_delivered[t_idx];
-
-                        let should_schedule_on = if on_tick > current_tick {
-                            true
-                        } else if on_tick == current_tick {
-                            !already_delivered
-                        } else {
-                            false
-                        };
-
-                        if should_schedule_on {
-                            self.time_wheel.schedule(target_node, 1, on_tick);
-                        }
-
-                        if off_tick > current_tick {
-                            self.time_wheel.schedule(target_node, -1, off_tick);
-                        }
-                    }
-                } else {
-                    d += 1;
-                }
+            if (chunk_idx as usize) < self.chunks.len() {
+                self.make_dirty_chunk(chunk_idx);
             }
         }
 
         self.paths[idx] = path_state;
+        self.schedule_path_initial_events(path_idx, source_was_on);
     }
 
     pub fn on_path_dismantle(
@@ -1639,120 +1925,118 @@ impl GraphState {
         source_detectors: &[u32],
     ) {
         let idx = path_idx as usize;
-        let mut active_internal_nodes = Vec::new();
-        let mut was_active_internal_nodes = Vec::new();
-        let mut cancel_events = Vec::new();
+        let mut restored_states: Vec<(u32, bool, bool)> = Vec::with_capacity(internal_nodes.len());
 
         if idx < self.paths.len() && self.paths[idx].is_valid() {
-            let path = &mut self.paths[idx];
+            let current_tick = self.tick;
             for &node_idx in internal_nodes {
-                let dist = self.cold_nodes[node_idx as usize].path_distance;
-                if path.is_signal_active_at(self.tick, dist) {
-                    active_internal_nodes.push(node_idx);
-                }
-                if self.tick > 0 && path.is_signal_active_at(self.tick - 1, dist) {
-                    was_active_internal_nodes.push(node_idx);
-                }
+                let cold = self.cold_nodes[node_idx as usize];
+                let is_active = self.paths[idx].node_signal_at(
+                    current_tick,
+                    cold.path_distance,
+                    cold.path_local_idx,
+                );
+                let was_active = self.paths[idx].was_node_active_before(
+                    current_tick,
+                    cold.path_distance,
+                    cold.path_local_idx,
+                );
+                restored_states.push((node_idx, is_active, was_active));
             }
 
-            let start_t = path.targets_start as usize;
-            let end_t = start_t + path.targets_count as usize;
-            for t_i in start_t..end_t {
-                let pt = self.all_path_targets[t_i];
-                let target_node = pt.target_node;
-                let delay = pt.delay;
-
-                for p_idx in path.head..path.tail {
-                    let (start, end) = path.pulses[p_idx & path.mask];
-
-                    let on_tick = start + delay as u64;
-                    let off_tick = end + delay as u64;
-
-                    if on_tick >= self.tick {
-                        cancel_events.push((target_node, true, on_tick));
-                    }
-                    if off_tick >= self.tick {
-                        cancel_events.push((target_node, false, off_tick));
-                    }
-                }
-
-                if path.input_active && path.last_on_tick != u64::MAX {
-                    let on_tick = path.last_on_tick + delay as u64;
-                    if on_tick >= self.tick {
-                        cancel_events.push((target_node, true, on_tick));
-                    }
-                }
-            }
-
+            self.dead_path_targets += self.paths[idx].targets_count as usize;
             self.paths[idx] = PathState::empty();
             self.has_paths = self.paths.iter().any(|p| p.is_valid());
+            if self.dead_path_targets > 256
+                && self.dead_path_targets * 2 >= self.all_path_targets.len()
+            {
+                self.compact_path_targets();
+            }
+        } else {
+            for &node_idx in internal_nodes {
+                restored_states.push((node_idx, false, false));
+            }
         }
 
-        for (target_node, is_active, at_tick) in cancel_events {
-            self.time_wheel.cancel(target_node, is_active, at_tick);
-        }
+        self.time_wheel.cancel_all_for_path(path_idx);
 
-        if (source_idx as usize) < self.node_paths.len() {
-            let cnt = self.node_paths_count[source_idx as usize] as usize;
+        let s_idx = source_idx as usize;
+        if s_idx < self.node_paths.len() {
+            let cnt = self.node_paths_count[s_idx] as usize;
             let mut new_cnt = 0;
             for i in 0..cnt {
-                let p = self.node_paths[source_idx as usize][i];
+                let p = self.node_paths[s_idx][i];
                 if p != path_idx {
-                    self.node_paths[source_idx as usize][new_cnt] = p;
+                    self.node_paths[s_idx][new_cnt] = p;
                     new_cnt += 1;
                 }
             }
-            self.node_paths_count[source_idx as usize] = new_cnt as u8;
-            if new_cnt == 0 && (source_idx as usize) < self.nodes.len() {
-                self.nodes[source_idx as usize].flags &= !FLAG_IS_PATH_SOURCE;
+            self.node_paths_count[s_idx] = new_cnt as u8;
+            if new_cnt == 0 && s_idx < self.nodes.len() {
+                self.nodes[s_idx].flags &= !FLAG_IS_PATH_SOURCE;
             }
         }
 
-        if (source_idx as usize) < self.nodes.len() {
-            let links_arr = &mut self.node_links[source_idx as usize];
-            let mut count = 0;
+        if s_idx < self.nodes.len() {
+            let mut filtered_links = [0u32; 4];
+            let mut count = 0usize;
             for &l in source_links {
-                if count < 4 {
-                    links_arr[count] = l;
+                if count < 4 && !self.is_active_path_entry_for_source(source_idx, l) {
+                    filtered_links[count] = l;
                     count += 1;
                 }
             }
-            self.nodes[source_idx as usize].links_count = count as u8;
 
-            let cold = &mut self.cold_nodes[source_idx as usize];
-            let mut det_count = 0;
+            self.update_node_back_links(source_idx, &filtered_links[..count]);
+
+            self.node_links[s_idx] = filtered_links;
+            self.nodes[s_idx].links_count = count as u8;
+
+            let mut filtered_dets = [0u32; 4];
+            let mut det_count = 0usize;
             for &d in source_detectors {
-                if det_count < 4 {
-                    cold.detectors[det_count] = d;
+                if det_count < 4 && !self.is_active_path_entry_for_source(source_idx, d) {
+                    filtered_dets[det_count] = d;
                     det_count += 1;
                 }
             }
-            self.nodes[source_idx as usize].detectors_count = det_count as u8;
-
-            self.update_node_back_links(source_idx, &source_links[..count]);
+            self.cold_nodes[s_idx].detectors = filtered_dets;
+            self.nodes[s_idx].detectors_count = det_count as u8;
         }
 
-        for &node_idx in internal_nodes {
-            if (node_idx as usize) < self.cold_nodes.len() {
-                let cold = &mut self.cold_nodes[node_idx as usize];
+        for &(node_idx, is_active, was_active) in &restored_states {
+            let n_idx = node_idx as usize;
+            if n_idx < self.cold_nodes.len() {
+                let cold = &mut self.cold_nodes[n_idx];
                 cold.is_in_path = false;
                 cold.path_idx = u32::MAX;
                 cold.path_distance = 0;
+                cold.path_local_idx = 0;
             }
 
-            if (node_idx as usize) < self.nodes.len() {
-                let is_empty = self.nodes[node_idx as usize].type_id() == NODE_TYPE_EMPTY;
-                let is_active = !is_empty && active_internal_nodes.contains(&node_idx);
-                let was_active = !is_empty && was_active_internal_nodes.contains(&node_idx);
+            if n_idx < self.nodes.len() {
+                let is_empty = self.nodes[n_idx].type_id() == NODE_TYPE_EMPTY;
+                let active = !is_empty && is_active;
+                let prev_active = !is_empty && was_active;
                 let chunk_idx = {
-                    let n = &mut self.nodes[node_idx as usize];
-                    n.signal = if is_active { NODE_SIGNAL_ACTIVE } else { NODE_SIGNAL_NONE };
-                    n.last_signal = if was_active { NODE_SIGNAL_ACTIVE } else { NODE_SIGNAL_NONE };
+                    let n = &mut self.nodes[n_idx];
+                    n.signal = if active {
+                        NODE_SIGNAL_ACTIVE
+                    } else {
+                        NODE_SIGNAL_NONE
+                    };
+                    n.last_signal = if prev_active {
+                        NODE_SIGNAL_ACTIVE
+                    } else {
+                        NODE_SIGNAL_NONE
+                    };
                     n.flags |= FLAG_IS_UPDATED;
-                    self.cold_nodes[node_idx as usize].chunk_idx
+                    self.cold_nodes[n_idx].chunk_idx
                 };
-                self.make_dirty_chunk(chunk_idx);
-                if is_active != was_active {
+                if (chunk_idx as usize) < self.chunks.len() {
+                    self.make_dirty_chunk(chunk_idx);
+                }
+                if active != prev_active {
                     self.mark_node_as_changed_non_temp(node_idx);
                 }
             }
@@ -1760,6 +2044,13 @@ impl GraphState {
 
         for &node_idx in internal_nodes {
             self.full_node_state_calculate(node_idx);
+        }
+
+        let mut seen_targets = HashSet::with_capacity(targets.len());
+        for &target_idx in targets {
+            if seen_targets.insert(target_idx) {
+                self.reconcile_target_node(target_idx);
+            }
         }
     }
 }

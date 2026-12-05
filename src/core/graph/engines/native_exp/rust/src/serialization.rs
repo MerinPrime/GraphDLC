@@ -133,16 +133,22 @@ pub fn serialize_state(state: &GraphState) -> Vec<u8> {
         let inline_len = (b.len as usize).min(INLINE_BUCKET_CAP);
         for i in 0..inline_len {
             writer.write_u32(b.inline[i]);
+            writer.write_u32(b.inline_owners[i]);
         }
-        for &val in &b.spill {
-            writer.write_u32(val);
+        for i in 0..b.spill.len() {
+            writer.write_u32(b.spill[i]);
+            writer.write_u32(b.spill_owners[i]);
         }
     }
 
     let mut active_paths = Vec::new();
     for (idx, path) in state.paths.iter().enumerate() {
         if path.is_valid()
-            && (path.input_active || path.head < path.tail || path.last_on_tick != u64::MAX)
+            && (path.input_active
+                || path.head < path.tail
+                || path.last_on_tick != u64::MAX
+                || path.has_init_state
+                || path.build_tick != 0)
         {
             active_paths.push((idx as u32, path));
         }
@@ -150,6 +156,9 @@ pub fn serialize_state(state: &GraphState) -> Vec<u8> {
     writer.write_u32(active_paths.len() as u32);
     for (idx, path) in active_paths {
         writer.write_u32(idx);
+        writer.write_u64(path.build_tick);
+        writer.write_u8(if path.is_detector_entry { 1 } else { 0 });
+        writer.write_u8(if path.has_init_state { 1 } else { 0 });
         writer.write_u8(if path.input_active { 1 } else { 0 });
         writer.write_u64(path.last_on_tick);
         let count = path.tail - path.head;
@@ -158,6 +167,13 @@ pub fn serialize_state(state: &GraphState) -> Vec<u8> {
             let (start, end) = path.pulses[i & path.mask];
             writer.write_u64(start);
             writer.write_u64(end);
+        }
+        if path.has_init_state {
+            writer.write_u32(path.topology.len() as u32);
+            for n in &path.topology {
+                let bits = (n.init_sig as u8) | ((n.init_last as u8) << 1);
+                writer.write_u8(bits);
+            }
         }
     }
 
@@ -343,7 +359,8 @@ pub fn deserialize_state(state: &mut GraphState, data: &[u8]) {
             let len = reader.read_u32();
             for _ in 0..len {
                 let val = reader.read_u32();
-                state.time_wheel.schedule_raw(slot, val);
+                let owner = reader.read_u32();
+                state.time_wheel.schedule_raw_owned(slot, val, owner);
             }
         }
     }
@@ -357,12 +374,18 @@ pub fn deserialize_state(state: &mut GraphState, data: &[u8]) {
         let active_paths_len = reader.read_u32() as usize;
         for _ in 0..active_paths_len {
             let p_idx = reader.read_u32() as usize;
+            let build_tick = reader.read_u64();
+            let is_detector_entry = reader.read_u8() != 0;
+            let has_init_state = reader.read_u8() != 0;
             let input_active = reader.read_u8() != 0;
             let last_on_tick = reader.read_u64();
             let pulses_count = reader.read_u32() as usize;
 
             if p_idx < state.paths.len() && state.paths[p_idx].is_valid() {
                 let path = &mut state.paths[p_idx];
+                path.build_tick = build_tick;
+                path.is_detector_entry = is_detector_entry;
+                path.has_init_state = has_init_state;
                 path.input_active = input_active;
                 path.last_on_tick = last_on_tick;
                 for _ in 0..pulses_count {
@@ -370,10 +393,26 @@ pub fn deserialize_state(state: &mut GraphState, data: &[u8]) {
                     let end = reader.read_u64();
                     path.push_pulse(start, end);
                 }
+                if has_init_state {
+                    let topo_len = reader.read_u32() as usize;
+                    for i in 0..topo_len {
+                        let bits = reader.read_u8();
+                        if i < path.topology.len() {
+                            path.topology[i].init_sig = (bits & 1) != 0;
+                            path.topology[i].init_last = (bits & 2) != 0;
+                        }
+                    }
+                }
             } else {
                 for _ in 0..pulses_count {
                     let _ = reader.read_u64();
                     let _ = reader.read_u64();
+                }
+                if has_init_state {
+                    let topo_len = reader.read_u32() as usize;
+                    for _ in 0..topo_len {
+                        let _ = reader.read_u8();
+                    }
                 }
             }
         }
