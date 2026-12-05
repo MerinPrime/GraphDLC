@@ -143,34 +143,37 @@ pub fn serialize_state(state: &GraphState) -> Vec<u8> {
 
     let mut active_paths = Vec::new();
     for (idx, path) in state.paths.iter().enumerate() {
+        let cold = &state.paths_cold[idx];
         if path.is_valid()
             && (path.input_active
-                || path.head < path.tail
+                || path.head != path.tail
                 || path.last_on_tick != u64::MAX
-                || path.has_init_state
-                || path.build_tick != 0)
+                || cold.has_init_state
+                || cold.build_tick != 0)
         {
-            active_paths.push((idx as u32, path));
+            active_paths.push((idx as u32, path, cold));
         }
     }
     writer.write_u32(active_paths.len() as u32);
-    for (idx, path) in active_paths {
+    for (idx, path, cold) in active_paths {
         writer.write_u32(idx);
-        writer.write_u64(path.build_tick);
+        writer.write_u64(cold.build_tick);
         writer.write_u8(if path.is_detector_entry { 1 } else { 0 });
-        writer.write_u8(if path.has_init_state { 1 } else { 0 });
+        writer.write_u8(if cold.has_init_state { 1 } else { 0 });
         writer.write_u8(if path.input_active { 1 } else { 0 });
         writer.write_u64(path.last_on_tick);
-        let count = path.tail - path.head;
-        writer.write_u32(count as u32);
-        for i in path.head..path.tail {
-            let (start, end) = path.pulses[i & path.mask];
+        let count = path.tail.wrapping_sub(path.head);
+        writer.write_u32(count);
+        let mut i = path.head;
+        while i != path.tail {
+            let (start, end) = cold.pulses[(i & path.mask) as usize];
             writer.write_u64(start);
             writer.write_u64(end);
+            i = i.wrapping_add(1);
         }
-        if path.has_init_state {
-            writer.write_u32(path.topology.len() as u32);
-            for n in &path.topology {
+        if cold.has_init_state {
+            writer.write_u32(cold.topology.len() as u32);
+            for n in &cold.topology {
                 let bits = (n.init_sig as u8) | ((n.init_last as u8) << 1);
                 writer.write_u8(bits);
             }
@@ -365,9 +368,9 @@ pub fn deserialize_state(state: &mut GraphState, data: &[u8]) {
         }
     }
 
-    for path in &mut state.paths {
-        if path.is_valid() {
-            path.clear();
+    for idx in 0..state.paths.len() {
+        if state.paths[idx].is_valid() {
+            state.paths[idx].clear(&mut state.paths_cold[idx]);
         }
     }
     if reader.offset < reader.data.len() {
@@ -383,9 +386,10 @@ pub fn deserialize_state(state: &mut GraphState, data: &[u8]) {
 
             if p_idx < state.paths.len() && state.paths[p_idx].is_valid() {
                 let path = &mut state.paths[p_idx];
-                path.build_tick = build_tick;
+                let cold = &mut state.paths_cold[p_idx];
+                cold.build_tick = build_tick;
                 path.is_detector_entry = is_detector_entry;
-                path.has_init_state = has_init_state;
+                cold.has_init_state = has_init_state;
                 path.input_active = input_active;
                 path.last_on_tick = last_on_tick;
                 for _ in 0..pulses_count {
@@ -397,9 +401,9 @@ pub fn deserialize_state(state: &mut GraphState, data: &[u8]) {
                     let topo_len = reader.read_u32() as usize;
                     for i in 0..topo_len {
                         let bits = reader.read_u8();
-                        if i < path.topology.len() {
-                            path.topology[i].init_sig = (bits & 1) != 0;
-                            path.topology[i].init_last = (bits & 2) != 0;
+                        if i < cold.topology.len() {
+                            cold.topology[i].init_sig = (bits & 1) != 0;
+                            cold.topology[i].init_last = (bits & 2) != 0;
                         }
                     }
                 }

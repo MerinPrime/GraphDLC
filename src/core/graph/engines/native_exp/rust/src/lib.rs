@@ -278,9 +278,9 @@ pub extern "C" fn reset_export() {
     }
 
     state.time_wheel.clear();
-    for path in state.paths.iter_mut() {
-        if path.is_valid() {
-            path.clear();
+    for idx in 0..state.paths.len() {
+        if state.paths[idx].is_valid() {
+            state.paths[idx].clear(&mut state.paths_cold[idx]);
         }
     }
 
@@ -850,11 +850,11 @@ mod tests {
 
     #[test]
     fn test_path_past_u32_max() {
-        let mut path = path::PathState::new(0, 0, 10, 0, 1);
+        let (mut path, cold) = path::PathHot::new_pair(0, 0, 10, 0, 1, None);
         let tick = 10_000_000_000u64;
         path.push_pulse(tick, tick + 2);
-        assert!(path.is_signal_active_at(tick + 1, 0));
-        assert!(!path.is_signal_active_at(tick + 3, 0));
+        assert!(path.is_signal_active_at(&cold, tick + 1, 0));
+        assert!(!path.is_signal_active_at(&cold, tick + 3, 0));
     }
 
     #[test]
