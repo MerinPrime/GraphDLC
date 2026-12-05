@@ -187,6 +187,14 @@ export class CycleManager implements IGraphListener {
 
         for (let i = 0; i < heads.length; i++) {
             const h = heads[i];
+            this.graph.pathManager.dismantlePathsForNode(h.node);
+            if (h.extraPath) {
+                for (let j = 0; j < h.extraPath.length; j++) {
+                    this.graph.pathManager.dismantlePathsForNode(
+                        h.extraPath[j],
+                    );
+                }
+            }
             this.assignCycleHead(
                 h.node,
                 cycle,

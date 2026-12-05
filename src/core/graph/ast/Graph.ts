@@ -430,20 +430,25 @@ export class Graph {
     ): void {
         const oldType = node.type;
 
-        if (isTypeChange && !this.updater.isLoading && node.path === null) {
+        if (isTypeChange && !this.updater.isLoading) {
+            this.pathManager.dismantlePathsForNode(node);
             this.engine.setNodeSignal(node.nodeIdx, NodeSignal.NONE);
         }
 
         applyMutation();
         this.updateNodeRelations(node);
+
+        const shouldNotifyTypeChange =
+            (isTypeChange && oldType !== node.type) ||
+            node.type === NodeType.DETECTOR;
+
+        if (shouldNotifyTypeChange) {
+            this.eventDispatcher.dispatch('onNodeTypeChanged', this, node);
+        }
+
         this.updater.update(node);
 
-        if (
-            (isTypeChange && oldType !== node.type) ||
-            node.type === NodeType.DETECTOR
-        ) {
-            this.eventDispatcher.dispatch('onNodeTypeChanged', this, node);
-
+        if (shouldNotifyTypeChange) {
             const backNodes = node.backLinksList.nodes;
             const backLen = backNodes.length;
             for (let i = 0; i < backLen; i++) {
@@ -549,30 +554,18 @@ export class Graph {
     }
 
     public addCycle(nodes: GraphNode[], heads?: HeadData[]): GraphCycle {
-        const nodesToDismantle = new Set<GraphNode>();
         for (let i = 0; i < nodes.length; i++) {
-            if (nodes[i].path !== null) {
-                nodesToDismantle.add(nodes[i]);
-            }
+            this.pathManager.dismantlePathsForNode(nodes[i]);
         }
         if (heads) {
             for (let i = 0; i < heads.length; i++) {
-                if (heads[i].node.path !== null) {
-                    nodesToDismantle.add(heads[i].node);
-                }
+                this.pathManager.dismantlePathsForNode(heads[i].node);
                 const extra = heads[i].extraPath;
                 if (extra) {
                     for (let j = 0; j < extra.length; j++) {
-                        if (extra[j].path !== null) {
-                            nodesToDismantle.add(extra[j]);
-                        }
+                        this.pathManager.dismantlePathsForNode(extra[j]);
                     }
                 }
-            }
-        }
-        for (const n of nodesToDismantle) {
-            if (n.path !== null) {
-                this.pathManager.dismantlePath(n.path.ref);
             }
         }
 

@@ -17,6 +17,7 @@ export class PathManager implements IGraphListener {
     private activeTask: PathSearchTask | null = null;
 
     private readonly paths = new Map<number, GraphPath>();
+    private readonly sourcePaths = new Map<GraphNode, GraphPath[]>();
     private readonly dirtyNodes = new Set<GraphNode>();
     private flushQueued = false;
     private nextPathId = 1;
@@ -68,6 +69,7 @@ export class PathManager implements IGraphListener {
 
     public isPathCandidate(node: GraphNode): boolean {
         if (node.path !== null) return false;
+        if (this.sourcePaths.has(node)) return false;
         if (node.type !== NodeType.PATH && node.type !== NodeType.DETECTOR) {
             return false;
         }
@@ -94,6 +96,19 @@ export class PathManager implements IGraphListener {
         return node.links.some((link) => link.type !== NodeType.EMPTY);
     }
 
+    public dismantlePathsForNode(node: GraphNode): void {
+        if (node.path !== null) {
+            this.dismantlePath(node.path.ref);
+        }
+        const sourced = this.sourcePaths.get(node);
+        if (sourced !== undefined && sourced.length > 0) {
+            const copy = sourced.slice();
+            for (let i = 0; i < copy.length; i++) {
+                this.dismantlePath(copy[i]);
+            }
+        }
+    }
+
     public markNodeDirty(node: GraphNode): void {
         this.dirtyNodes.add(node);
 
@@ -102,14 +117,12 @@ export class PathManager implements IGraphListener {
         }
 
         if (this.paths.size > 0) {
-            this.invalidateNodePath(node);
+            this.dismantlePathsForNode(node);
 
             for (let i = 0; i < node.links.length; i++) {
                 const link = node.links[i];
                 this.dirtyNodes.add(link);
-                if (link.path !== null) {
-                    this.dismantlePath(link.path.ref);
-                }
+                this.dismantlePathsForNode(link);
             }
 
             for (let i = 0; i < node.backLinks.length; i++) {
@@ -124,36 +137,20 @@ export class PathManager implements IGraphListener {
         this.scheduleFlush();
     }
 
-    private invalidateNodePath(node: GraphNode): void {
-        if (node.path !== null) {
-            this.dismantlePath(node.path.ref);
-            return;
-        }
-
-        let curr = node;
-        let hops = 0;
-        while (curr.path === null && hops < 8) {
-            const input = this.getInputNode(curr);
-            if (!input) break;
-            if (
-                input.type !== NodeType.PATH &&
-                input.type !== NodeType.DETECTOR
-            ) {
-                break;
-            }
-            curr = input;
-            hops++;
-            if (curr.path !== null) {
-                this.dismantlePath(curr.path.ref);
-                break;
-            }
-        }
-    }
-
     public dismantlePath(path: GraphPath): void {
         if (!this.paths.has(path.index)) return;
 
         this.paths.delete(path.index);
+        const sourced = this.sourcePaths.get(path.sourceNode);
+        if (sourced !== undefined) {
+            const idx = sourced.indexOf(path);
+            if (idx !== -1) {
+                sourced.splice(idx, 1);
+            }
+            if (sourced.length === 0) {
+                this.sourcePaths.delete(path.sourceNode);
+            }
+        }
 
         this.graph.removePath(path);
 
@@ -321,26 +318,7 @@ export class PathManager implements IGraphListener {
                         hasCycle = true;
                         break;
                     }
-                    const resolved = this.resolveTarget(
-                        next,
-                        dist,
-                        treeEpoch,
-                        sourceNode,
-                    );
-                    if (
-                        resolved !== null &&
-                        resolved.node.type !== NodeType.EMPTY
-                    ) {
-                        if (
-                            resolved.node === sourceNode ||
-                            this.visitedEpoch[resolved.node.nodeIdx] ===
-                                treeEpoch
-                        ) {
-                            hasCycle = true;
-                            break;
-                        }
-                        this.scratchTargets.push(resolved);
-                    }
+                    this.scratchTargets.push({ node: next, delay: dist });
                 }
             }
 
@@ -382,79 +360,13 @@ export class PathManager implements IGraphListener {
         }
 
         this.paths.set(path.index, path);
+        let sourced = this.sourcePaths.get(sourceNode);
+        if (sourced === undefined) {
+            sourced = [];
+            this.sourcePaths.set(sourceNode, sourced);
+        }
+        sourced.push(path);
         this.graph.addPath(path);
-    }
-
-    private resolveTarget(
-        initialTarget: GraphNode,
-        initialDelay: number,
-        treeEpoch: number,
-        sourceNode?: GraphNode,
-    ): PathTarget | null {
-        if (initialTarget.type === NodeType.EMPTY) {
-            return null;
-        }
-
-        let curr = initialTarget;
-        let delay = initialDelay;
-
-        while (
-            curr.type === NodeType.PATH &&
-            curr.cycle === null &&
-            !curr.isBreakpoint &&
-            curr.path === null &&
-            curr.links.length === 1 &&
-            delay < 250
-        ) {
-            const nextHop = curr.links[0];
-            if (
-                nextHop.type === NodeType.EMPTY ||
-                nextHop.type === NodeType.DETECTOR
-            ) {
-                break;
-            }
-            if (nextHop.path !== null) break;
-
-            let signalBackLinks = 0;
-            let isBlocked = false;
-            for (let b = 0; b < curr.backLinks.length; b++) {
-                const back = curr.backLinks[b];
-                if (back.type === NodeType.EMPTY) {
-                    continue;
-                }
-                if (
-                    back.type === NodeType.BLOCKER &&
-                    back.blockedLink === curr
-                ) {
-                    isBlocked = true;
-                    break;
-                }
-                signalBackLinks++;
-            }
-            if (isBlocked || signalBackLinks > 1) {
-                break;
-            }
-
-            if (
-                this.visitedEpoch[nextHop.nodeIdx] === treeEpoch ||
-                nextHop === sourceNode
-            ) {
-                break;
-            }
-
-            curr = nextHop;
-            delay++;
-
-            if (curr.type !== NodeType.PATH) {
-                break;
-            }
-        }
-
-        if (curr.type === NodeType.EMPTY) {
-            return null;
-        }
-
-        return { node: curr, delay };
     }
 
     public onLinkAdded(
@@ -483,15 +395,11 @@ export class PathManager implements IGraphListener {
         const allNodes = [...cycle.nodes, ...cycle.extraNodes, ...cycle.heads];
         for (let i = 0; i < allNodes.length; i++) {
             const n = allNodes[i];
-            if (n.path !== null) {
-                this.dismantlePath(n.path.ref);
-            }
+            this.dismantlePathsForNode(n);
             this.dirtyNodes.add(n);
             for (let j = 0; j < n.links.length; j++) {
                 const link = n.links[j];
-                if (link.path !== null) {
-                    this.dismantlePath(link.path.ref);
-                }
+                this.dismantlePathsForNode(link);
                 this.dirtyNodes.add(link);
             }
             for (let j = 0; j < n.backLinks.length; j++) {
@@ -528,6 +436,7 @@ export class PathManager implements IGraphListener {
         }
         this.scheduler.clear();
         this.paths.clear();
+        this.sourcePaths.clear();
         this.dirtyNodes.clear();
         this.flushQueued = false;
         this.nextPathId = 1;
