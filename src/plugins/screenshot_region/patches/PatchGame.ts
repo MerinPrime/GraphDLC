@@ -419,13 +419,47 @@ export const PatchGame: IPatcher = (
 
                 let muxer: Muxer<ArrayBufferTarget> | null = null;
                 let videoEncoder: VideoEncoder | null = null;
+                let encoderError: unknown = null;
+
+                const codecs = [
+                    'avc1.4d0033',
+                    'avc1.4d002a',
+                    'avc1.42001f',
+                    'avc1.640028',
+                ];
 
                 return this.captureFrames(options, {
-                    onFrame: (frame, i) => {
+                    onFrame: async (frame, i) => {
+                        if (encoderError) return;
+
                         const width = Math.floor(frame.width / 2) * 2;
                         const height = Math.floor(frame.height / 2) * 2;
 
                         if (!muxer || !videoEncoder) {
+                            let supportedCodec: string | null = null;
+                            for (const codec of codecs) {
+                                const support =
+                                    await VideoEncoder.isConfigSupported({
+                                        codec,
+                                        width,
+                                        height,
+                                        bitrate,
+                                        framerate: fps,
+                                    });
+                                if (support.supported) {
+                                    supportedCodec = codec;
+                                    break;
+                                }
+                            }
+
+                            if (!supportedCodec) {
+                                encoderError = new Error(
+                                    `No supported H.264 codec found for ${width}x${height}`,
+                                );
+                                console.error(encoderError);
+                                return;
+                            }
+
                             muxer = new Muxer({
                                 target: new ArrayBufferTarget(),
                                 video: {
@@ -439,16 +473,23 @@ export const PatchGame: IPatcher = (
                             videoEncoder = new VideoEncoder({
                                 output: (chunk, meta) =>
                                     muxer!.addVideoChunk(chunk, meta),
-                                error: (e) =>
-                                    console.error('VideoEncoder error:', e),
+                                error: (e) => {
+                                    encoderError = e;
+                                    console.error('VideoEncoder error:', e);
+                                },
                             });
 
                             videoEncoder.configure({
-                                codec: 'avc1.4d0033',
+                                codec: supportedCodec,
                                 width,
                                 height,
                                 bitrate,
+                                framerate: fps,
                             });
+                        }
+
+                        if (encoderError || videoEncoder.state === 'closed') {
+                            return;
                         }
 
                         const videoFrame = new VideoFrame(frame, {
@@ -462,9 +503,18 @@ export const PatchGame: IPatcher = (
                         videoFrame.close();
                     },
                     onFinish: async () => {
-                        if (!muxer || !videoEncoder) return null;
+                        if (!muxer || !videoEncoder || encoderError) {
+                            try {
+                                videoEncoder?.close();
+                            } catch (_) {}
+                            return null;
+                        }
                         await videoEncoder.flush();
+                        videoEncoder.close();
                         muxer.finalize();
+                        if (muxer.target.buffer.byteLength === 0) {
+                            return null;
+                        }
                         return new Blob([muxer.target.buffer], {
                             type: 'video/mp4',
                         });
