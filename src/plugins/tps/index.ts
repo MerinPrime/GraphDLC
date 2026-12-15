@@ -4,6 +4,7 @@ import { PatchGame } from './patches/PatchGame';
 import { PatchPlayerControls } from './patches/PatchPlayerControls';
 import { PatchPlayerUI } from './patches/PatchPlayerUI';
 import { PatchSpeedController } from './patches/PatchSpeedController';
+import { AutoPauseSetting } from './settings/AutoPauseSetting';
 import { TargetFPSSetting } from './settings/TargetFPSSetting';
 import { TPSOverloadSetting } from './settings/TPSOverloadSetting';
 
@@ -13,7 +14,7 @@ const Patches = [
     PatchPlayerUI,
     PatchSpeedController,
 ];
-const Settings = [TargetFPSSetting, TPSOverloadSetting];
+const Settings = [AutoPauseSetting, TargetFPSSetting, TPSOverloadSetting];
 
 export const TPSPlugin = new Plugin(
     'graphdlc-tps',

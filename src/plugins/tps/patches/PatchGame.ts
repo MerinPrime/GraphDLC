@@ -8,6 +8,7 @@ import {
     EnableBreakpointSetting,
 } from 'src/plugins/graphdlc/settings/tools/EnableBreakpointSetting';
 import type { IPatcher } from 'src/plugins/Patcher';
+import { AutoPauseSetting } from '../settings/AutoPauseSetting';
 import { TargetFPSSetting } from '../settings/TargetFPSSetting';
 import { TPSOverloadSetting } from '../settings/TPSOverloadSetting';
 
@@ -39,7 +40,7 @@ export const PatchGame: IPatcher = (
             public customTPS: number = 1;
 
             private readonly handleVisibilityChange = (): void => {
-                if (document.hidden) {
+                if (document.hidden && AutoPauseSetting.value) {
                     playerControls.val?.setPause(true);
                 }
             };
