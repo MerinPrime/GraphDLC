@@ -49,27 +49,27 @@ export const PatchGame: IPatcher = (
                 render.setFixedBorder(false);
                 render.setSolidColor(0.25, 0.5, 1.0, 0.25);
 
-                const alignCorrection = 0.05 * this.scale;
+                const scale = this.scale;
+                const cellSize = scale + scale * 0.05;
+                const offsetX = (this.offset[0] * scale) / CELL_SIZE;
+                const offsetY = (this.offset[1] * scale) / CELL_SIZE;
+                const maxScreenX = this.width;
+                const maxScreenY = this.height;
 
-                const offsetX = (this.offset[0] * this.scale) / CELL_SIZE;
-                const offsetY = (this.offset[1] * this.scale) / CELL_SIZE;
+                this.selectedMap.forEachSelectionForRender((selectedArrow) => {
+                    const cx = selectedArrow.x * scale + offsetX;
+                    if (cx < -cellSize || cx > maxScreenX) return;
+                    const cy = selectedArrow.y * scale + offsetY;
+                    if (cy < -cellSize || cy > maxScreenY) return;
 
-                this.selectedMap
-                    .getSelectionForRender()
-                    .forEach((selectedArrow) => {
-                        render.setSides([
-                            selectedArrow.left_side,
-                            selectedArrow.top_side,
-                            selectedArrow.right_side,
-                            selectedArrow.bottom_side,
-                        ]);
-                        render.drawSolidColorRect(
-                            selectedArrow.x * this.scale + offsetX,
-                            selectedArrow.y * this.scale + offsetY,
-                            this.scale + alignCorrection,
-                            this.scale + alignCorrection,
-                        );
-                    });
+                    render.setSides([
+                        selectedArrow.left_side,
+                        selectedArrow.top_side,
+                        selectedArrow.right_side,
+                        selectedArrow.bottom_side,
+                    ]);
+                    render.drawSolidColorRect(cx, cy, cellSize, cellSize);
+                });
 
                 render.setFixedBorder(true);
 

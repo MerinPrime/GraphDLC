@@ -45,19 +45,27 @@ export const PatchGame: IPatcher = (
                 offsetY: number,
             ) {
                 if (!this.renderMoveContext) return;
-                for (const arrow of this.renderMoveContext.initArrows) {
-                    render.clearArrow(
-                        arrow.x * this.scale + offsetX,
-                        arrow.y * this.scale + offsetY,
-                        this.scale,
-                    );
+                const scale = this.scale;
+                const maxScreenX = this.width;
+                const maxScreenY = this.height;
+
+                const initArrows = this.renderMoveContext.initArrows;
+                for (let i = 0; i < initArrows.length; i++) {
+                    const arrow = initArrows[i];
+                    const x = arrow.x * scale + offsetX;
+                    if (x < -scale || x > maxScreenX) continue;
+                    const y = arrow.y * scale + offsetY;
+                    if (y < -scale || y > maxScreenY) continue;
+                    render.clearArrow(x, y, scale);
                 }
-                for (const arrow of this.renderMoveContext.selection) {
-                    render.clearArrow(
-                        arrow.x * this.scale + offsetX,
-                        arrow.y * this.scale + offsetY,
-                        this.scale,
-                    );
+                const selection = this.renderMoveContext.selection;
+                for (let i = 0; i < selection.length; i++) {
+                    const arrow = selection[i];
+                    const x = arrow.x * scale + offsetX;
+                    if (x < -scale || x > maxScreenX) continue;
+                    const y = arrow.y * scale + offsetY;
+                    if (y < -scale || y > maxScreenY) continue;
+                    render.clearArrow(x, y, scale);
                 }
             }
 
@@ -67,13 +75,23 @@ export const PatchGame: IPatcher = (
                 offsetY: number,
             ) {
                 if (!this.renderMoveContext) return;
+                const scale = this.scale;
+                const maxScreenX = this.width;
+                const maxScreenY = this.height;
+                const selection = this.renderMoveContext.selection;
+
                 render.startTransparentArrowsRendering();
-                render.setArrowSize(this.scale);
+                render.setArrowSize(scale);
                 render.setArrowAlpha(1);
-                for (const arrow of this.renderMoveContext.selection) {
+                for (let i = 0; i < selection.length; i++) {
+                    const arrow = selection[i];
+                    const x = arrow.x * scale + offsetX;
+                    if (x < -scale || x > maxScreenX) continue;
+                    const y = arrow.y * scale + offsetY;
+                    if (y < -scale || y > maxScreenY) continue;
                     render.drawArrow(
-                        arrow.x * this.scale + offsetX,
-                        arrow.y * this.scale + offsetY,
+                        x,
+                        y,
                         arrow.data.type,
                         ArrowSignal.NONE,
                         arrow.data.rotation,
@@ -81,14 +99,16 @@ export const PatchGame: IPatcher = (
                     );
                 }
                 render.setSolidColor(0.25, 0.5, 1.0, 0.25);
-                for (const arrow of this.renderMoveContext.selection) {
-                    const s = this.scale * 0.05;
-                    render.drawSolidColorRect(
-                        arrow.x * this.scale + offsetX - s / 2,
-                        arrow.y * this.scale + offsetY - s / 2,
-                        this.scale + s,
-                        this.scale + s,
-                    );
+                const s = scale * 0.05;
+                const halfS = s * 0.5;
+                const rectSize = scale + s;
+                for (let i = 0; i < selection.length; i++) {
+                    const arrow = selection[i];
+                    const x = arrow.x * scale + offsetX - halfS;
+                    if (x < -rectSize || x > maxScreenX) continue;
+                    const y = arrow.y * scale + offsetY - halfS;
+                    if (y < -rectSize || y > maxScreenY) continue;
+                    render.drawSolidColorRect(x, y, rectSize, rectSize);
                 }
             }
         };

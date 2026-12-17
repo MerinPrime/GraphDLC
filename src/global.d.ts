@@ -66,6 +66,9 @@ interface SelectedArrow {
 declare module '@logic-arrows/game-logic/selected-map' {
     export interface SelectedMap {
         getSelectionForRender(): SelectedArrow[];
+        forEachSelectionForRender(
+            callback: (arrow: SelectedArrow) => void,
+        ): void;
     }
 }
 

@@ -91,6 +91,24 @@ export const PatchSelectedMap: IPatcher = (
                         .map((arKey) => this.renderDatas.get(arKey))
                         .filter((data) => data !== undefined);
                 }
+
+                public forEachSelectionForRender(
+                    callback: (arrow: SelectedArrow) => void,
+                ): void {
+                    const _this = this as any as {
+                        selectedArrows: Set<string>;
+                        currentSelectedArrows: Set<string>;
+                    };
+                    const renderDatas = this.renderDatas;
+                    _this.selectedArrows.forEach((arKey) => {
+                        const data = renderDatas.get(arKey);
+                        if (data !== undefined) callback(data);
+                    });
+                    _this.currentSelectedArrows.forEach((arKey) => {
+                        const data = renderDatas.get(arKey);
+                        if (data !== undefined) callback(data);
+                    });
+                }
             };
         },
     );
