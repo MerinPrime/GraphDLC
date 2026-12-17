@@ -45,7 +45,9 @@ export class Graph {
     // public readonly breakpoints: Set<GraphNode> = new Set();
 
     private readonly cycleManager: CycleManager;
-    public readonly pathManager: PathManager = new PathManager(this);
+    public readonly pathManager: PathManager = new PathManager(this, () =>
+        this.getTaskBudget(),
+    );
     public readonly debugger: GraphDebugger = new GraphDebugger(this);
 
     private readonly eventDispatcher: EventDispatcher<IGraphListener> =
@@ -111,6 +113,7 @@ export class Graph {
         this.cycleManager = new CycleManager(
             this,
             this._engine.capabilities.canWriteAndClear,
+            () => this.getTaskBudget(),
         );
 
         this.eventDispatcher.subscribe(this.debugger);
@@ -601,6 +604,13 @@ export class Graph {
         if (this._engine.capabilities.supportPathes) {
             this.pathManager.flushSync();
         }
+    }
+
+    private getTaskBudget(totalBudgetMs: number = 16): number {
+        const active =
+            (this.cycleManager.hasPendingWork() ? 1 : 0) +
+            (this.pathManager.hasPendingWork() ? 1 : 0);
+        return active > 1 ? totalBudgetMs / active : totalBudgetMs;
     }
 
     public addPath(path: GraphPath): void {

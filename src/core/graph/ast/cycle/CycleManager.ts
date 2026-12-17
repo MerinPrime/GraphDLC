@@ -18,7 +18,8 @@ const TASK_BUDGET_MS = 16;
 const FLUSH_BUDGET_MS = 16;
 
 export class CycleManager implements IGraphListener {
-    private readonly scheduler = new AsyncScheduler(() => TASK_BUDGET_MS);
+    private readonly scheduler: AsyncScheduler;
+    private readonly getBudget: () => number;
     private activeTask: CycleSearchTask | null = null;
 
     private readonly internalCycles = new Map<string, InternalCycle>();
@@ -35,9 +36,15 @@ export class CycleManager implements IGraphListener {
     private readonly canWriteAndClear: boolean;
     private readonly walkedUp = new Set<GraphNode>();
 
-    public constructor(graph: Graph, canWriteAndClear: boolean = false) {
+    public constructor(
+        graph: Graph,
+        canWriteAndClear: boolean = false,
+        getBudget: () => number = () => TASK_BUDGET_MS,
+    ) {
         this.graph = graph;
         this.canWriteAndClear = canWriteAndClear;
+        this.getBudget = getBudget;
+        this.scheduler = new AsyncScheduler(this.getBudget);
     }
 
     private getOrCreateTask(): CycleSearchTask {
@@ -340,10 +347,22 @@ export class CycleManager implements IGraphListener {
         this.scheduleFlush();
     }
 
+    public hasPendingWork(): boolean {
+        return (
+            this.dirtyNodes.size > 0 ||
+            this.dirtyInternals.size > 0 ||
+            this.activeTask !== null ||
+            this.flushQueued ||
+            this.deferredQueued
+        );
+    }
+
     private scheduleFlush(): void {
         if (this.flushQueued) return;
         this.flushQueued = true;
-        queueMicrotask(() => this.flush(FLUSH_BUDGET_MS));
+        queueMicrotask(() =>
+            this.flush(Math.min(FLUSH_BUDGET_MS, this.getBudget())),
+        );
     }
 
     private scheduleDeferredFlush(): void {
@@ -351,7 +370,7 @@ export class CycleManager implements IGraphListener {
         this.deferredQueued = true;
         setTimeout(() => {
             this.deferredQueued = false;
-            this.flush(FLUSH_BUDGET_MS);
+            this.flush(Math.min(FLUSH_BUDGET_MS, this.getBudget()));
         }, 0);
     }
 

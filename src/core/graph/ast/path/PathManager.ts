@@ -13,7 +13,7 @@ const MAX_PATH_DISTANCE = 1000;
 const TASK_BUDGET_MS = 16;
 
 export class PathManager implements IGraphListener {
-    private readonly scheduler = new AsyncScheduler(() => TASK_BUDGET_MS);
+    private readonly scheduler: AsyncScheduler;
     private activeTask: PathSearchTask | null = null;
 
     private readonly paths = new Map<number, GraphPath>();
@@ -33,7 +33,12 @@ export class PathManager implements IGraphListener {
     private currentEpoch = 0;
     private currentFlushEpoch = 0;
 
-    public constructor(private readonly graph: Graph) {}
+    public constructor(
+        private readonly graph: Graph,
+        getBudget: () => number = () => TASK_BUDGET_MS,
+    ) {
+        this.scheduler = new AsyncScheduler(getBudget);
+    }
 
     private ensureCapacity(nodeIdx: number): void {
         if (nodeIdx >= this.visitedEpoch.length) {
@@ -185,6 +190,14 @@ export class PathManager implements IGraphListener {
             this.scheduler.schedule(this.activeTask, () => {}, this);
         }
         return this.activeTask;
+    }
+
+    public hasPendingWork(): boolean {
+        return (
+            this.dirtyNodes.size > 0 ||
+            this.activeTask !== null ||
+            this.flushQueued
+        );
     }
 
     public scheduleFlush(): void {
