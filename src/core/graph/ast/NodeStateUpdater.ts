@@ -29,8 +29,19 @@ export class NodeStateUpdater {
             this.graph.engine.ensureNodeCapacity(this.maxNodeIdx + 1);
         }
 
-        for (const node of this.pendingNodes) {
-            this.graph.engine.updateNodeState(this.graph, node);
+        const engine = this.graph.engine;
+        const useBatch =
+            engine.capabilities.batchUpdate &&
+            engine.beginBatchUpdate &&
+            engine.endBatchUpdate;
+
+        if (useBatch) engine.beginBatchUpdate?.();
+        try {
+            for (const node of this.pendingNodes) {
+                engine.updateNodeState(this.graph, node);
+            }
+        } finally {
+            if (useBatch) engine.endBatchUpdate?.();
         }
         for (const node of this.pendingBreakpoints) {
             this.graph.engine.setNodeBreakpoint(

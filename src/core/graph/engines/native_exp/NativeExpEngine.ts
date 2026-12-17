@@ -26,6 +26,7 @@ export class NativeExpEngine extends BaseEngine<NativeExpEngineTypes> {
         this.capabilities = {
             canWriteAndClear: true,
             bulkRender: true,
+            batchUpdate: false,
             supportCycles: true,
             supportPathes: enablePathes,
             supportDebugNodes: true,

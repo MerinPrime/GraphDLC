@@ -24,6 +24,7 @@ export abstract class BaseEngine<T extends EngineTypes> implements IEngine {
     public readonly capabilities: EngineCapabilities = {
         canWriteAndClear: false,
         bulkRender: false,
+        batchUpdate: false,
         supportCycles: false,
         supportPathes: false,
         supportDebugNodes: false,
@@ -232,6 +233,8 @@ export abstract class BaseEngine<T extends EngineTypes> implements IEngine {
     public addPath(_path: GraphPath): void {}
     public removePath(_path: GraphPath): void {}
     public abstract updateNodeState(graph: Graph, node: GraphNode): void;
+    public beginBatchUpdate?(): void;
+    public endBatchUpdate?(): void;
     public abstract setNodeBreakpoint(
         nodeIdx: number,
         isBreakpoint: boolean,

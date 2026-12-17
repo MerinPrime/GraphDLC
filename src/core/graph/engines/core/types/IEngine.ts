@@ -38,6 +38,8 @@ export interface IEngine {
     removePath(path: GraphPath): void;
 
     updateNodeState(graph: Graph, node: GraphNode): void;
+    beginBatchUpdate?(): void;
+    endBatchUpdate?(): void;
 
     ensureNodeCapacity(nodesCount: number): void;
     ensureChunkCapacity(chunksCount: number): void;

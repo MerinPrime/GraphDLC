@@ -23,6 +23,7 @@ export class RawEngine extends BaseEngine<RawEngineTypes> {
     public override readonly capabilities: EngineCapabilities = {
         canWriteAndClear: false,
         bulkRender: true,
+        batchUpdate: true,
         supportCycles: true,
         supportPathes: false,
         supportDebugNodes: true,
@@ -214,6 +215,14 @@ export class RawEngine extends BaseEngine<RawEngineTypes> {
 
     public updateNodeState(graph: Graph, node: GraphNode): void {
         this.updater.updateNodeState(graph, this.state, node);
+    }
+
+    public beginBatchUpdate(): void {
+        this.updater.beginBatch();
+    }
+
+    public endBatchUpdate(): void {
+        this.updater.endBatch(this.state);
     }
 
     public setNodeBreakpoint(nodeIdx: number, isBreakpoint: boolean): void {

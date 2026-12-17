@@ -7,6 +7,22 @@ import { NodeType, NodeTypes } from '../core/NodeType';
 import type { RawGraphState, RawNodeState } from './RawState';
 
 export class RawGraphUpdater {
+    private isBatching = false;
+    private readonly pendingCalculateNodes = new Set<GraphNode>();
+
+    public beginBatch(): void {
+        this.isBatching = true;
+        this.pendingCalculateNodes.clear();
+    }
+
+    public endBatch(state: RawGraphState): void {
+        this.isBatching = false;
+        for (const node of this.pendingCalculateNodes) {
+            this.fullNodeStateCalculate(state, node);
+        }
+        this.pendingCalculateNodes.clear();
+    }
+
     public fullNodeStateCalculate(state: RawGraphState, node: GraphNode) {
         const nodeState = state.getNode(node.nodeIdx);
         if (!nodeState) return;
@@ -337,6 +353,14 @@ export class RawGraphUpdater {
         nodeState.blockedIdx = node.blockedLink
             ? node.blockedLink.nodeIdx
             : null;
+
+        if (this.isBatching) {
+            this.pendingCalculateNodes.add(node);
+            for (let i = 0; i < nodeLinks.length; i++) {
+                this.pendingCalculateNodes.add(nodeLinks[i]);
+            }
+            return;
+        }
 
         this.fullNodeStateCalculate(state, node);
         for (let i = 0; i < nodeLinks.length; i++) {
