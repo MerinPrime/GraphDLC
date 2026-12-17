@@ -100,11 +100,10 @@ export class RawGraphState implements IState<RawSnapshot> {
     }
 
     public ensureNodeCapacity(nodesCount: number) {
-        if (this.nodes.length < nodesCount) {
-            for (let i = 0; i < nodesCount; i++) {
-                if (this.nodes[i] === undefined) {
-                    this.nodes[i] = new RawNodeState(i);
-                }
+        const start = this.nodes.length;
+        if (start < nodesCount) {
+            for (let i = start; i < nodesCount; i++) {
+                this.nodes.push(new RawNodeState(i));
             }
         }
         if (this.renderSignals.length < nodesCount) {
@@ -117,12 +116,11 @@ export class RawGraphState implements IState<RawSnapshot> {
     }
 
     public ensureChunkCapacity(chunksCount: number) {
-        if (this.chunks.length >= chunksCount) return;
+        const start = this.chunks.length;
+        if (start >= chunksCount) return;
 
-        for (let i = 0; i < chunksCount; i++) {
-            if (this.chunks[i] === undefined) {
-                this.chunks[i] = new RawChunkState(i);
-            }
+        for (let i = start; i < chunksCount; i++) {
+            this.chunks.push(new RawChunkState(i));
         }
     }
 
