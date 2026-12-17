@@ -283,7 +283,7 @@ export class RawGraphUpdater {
     }
 
     public updateNodeState(
-        graph: Graph,
+        _graph: Graph,
         state: RawGraphState,
         node: GraphNode,
     ) {
@@ -299,21 +299,26 @@ export class RawGraphUpdater {
         }
         nodeState.posHash = node.posHash;
         nodeState.type = node.type;
-        nodeState.links = node.links
-            .filter(
-                (linkedNode) =>
-                    linkedNode.type !== NodeType.DETECTOR ||
-                    node.type === NodeType.BLOCKER,
-            )
-            .map((linkedNode) => state.getNode(linkedNode.nodeIdx));
 
-        nodeState.detectorLinks = node.links
-            .filter(
-                (linkedNode) =>
-                    linkedNode.type === NodeType.DETECTOR &&
-                    linkedNode.detectedLink?.nodeIdx === nodeState.nodeIdx,
-            )
-            .map((node) => state.getNode(node.nodeIdx));
+        const links = nodeState.links;
+        const detectorLinks = nodeState.detectorLinks;
+        links.length = 0;
+        detectorLinks.length = 0;
+
+        const nodeLinks = node.links;
+        const isBlocker = node.type === NodeType.BLOCKER;
+        for (let i = 0; i < nodeLinks.length; i++) {
+            const linkedNode = nodeLinks[i];
+            if (linkedNode.type !== NodeType.DETECTOR || isBlocker) {
+                links.push(state.getNode(linkedNode.nodeIdx));
+            }
+            if (
+                linkedNode.type === NodeType.DETECTOR &&
+                linkedNode.detectedLink?.nodeIdx === nodeState.nodeIdx
+            ) {
+                detectorLinks.push(state.getNode(linkedNode.nodeIdx));
+            }
+        }
 
         nodeState.isEntryPoint = NodeTypes.isEntryPoint(nodeState.type);
         nodeState.isAdditionalUpdate = NodeTypes.isAdditionalUpdate(
@@ -333,12 +338,20 @@ export class RawGraphUpdater {
             ? node.blockedLink.nodeIdx
             : null;
 
-        const allLinks = new Set<number>([node.nodeIdx]);
-        for (const link of node.links) allLinks.add(link.nodeIdx);
-        for (const link of nodeState.links) allLinks.add(link.nodeIdx);
-
-        for (const n of allLinks) {
-            this.fullNodeStateCalculate(state, graph.getNode(n));
+        this.fullNodeStateCalculate(state, node);
+        for (let i = 0; i < nodeLinks.length; i++) {
+            const link = nodeLinks[i];
+            if (link === node) continue;
+            let duplicate = false;
+            for (let j = 0; j < i; j++) {
+                if (nodeLinks[j] === link) {
+                    duplicate = true;
+                    break;
+                }
+            }
+            if (!duplicate) {
+                this.fullNodeStateCalculate(state, link);
+            }
         }
     }
 
