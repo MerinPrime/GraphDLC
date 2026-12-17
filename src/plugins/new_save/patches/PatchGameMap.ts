@@ -97,6 +97,25 @@ export const PatchGameMap: IPatcher = (
                 }
             }
 
+            public setArrowState(
+                globalX: number,
+                globalY: number,
+                type: number,
+                rotation: number,
+                flipped: boolean,
+                player?: boolean,
+            ): void {
+                super.setArrowState(
+                    globalX,
+                    globalY,
+                    type,
+                    rotation,
+                    flipped,
+                    player,
+                );
+                if (this.isMain) GamePage.val?.updateIsMapChanged(true);
+            }
+
             public clear(): void {
                 super.clear();
                 if (this.isMain) GamePage.val?.updateIsMapChanged(true);

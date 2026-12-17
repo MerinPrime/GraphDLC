@@ -4,6 +4,7 @@ import type { GraphNode } from './GraphNode';
 
 export class NodeStateUpdater {
     private loading = false;
+    private batchDepth = 0;
 
     private readonly pendingNodes = new Set<GraphNode>();
     private readonly pendingBreakpoints = new Set<GraphNode>();
@@ -15,21 +16,43 @@ export class NodeStateUpdater {
         return this.loading;
     }
 
+    public get isBatching(): boolean {
+        return this.batchDepth > 0;
+    }
+
     public beginLoading(): void {
         this.loading = true;
 
         this.pendingNodes.clear();
+        this.pendingBreakpoints.clear();
         this.maxNodeIdx = -1;
     }
 
     public endLoading(): void {
         this.loading = false;
+        this.flushPending();
+        setTimeout(() => startSchedulers(), 1000);
+    }
+
+    public beginBatch(): void {
+        this.batchDepth++;
+    }
+
+    public endBatch(): void {
+        if (this.batchDepth === 0) return;
+        this.batchDepth--;
+        if (this.batchDepth === 0 && !this.loading) {
+            this.flushPending();
+        }
+    }
+
+    private flushPending(): void {
+        const engine = this.graph.engine;
 
         if (this.maxNodeIdx !== -1) {
-            this.graph.engine.ensureNodeCapacity(this.maxNodeIdx + 1);
+            engine.ensureNodeCapacity(this.maxNodeIdx + 1);
         }
 
-        const engine = this.graph.engine;
         const useBatch =
             engine.capabilities.batchUpdate &&
             engine.beginBatchUpdate &&
@@ -43,11 +66,9 @@ export class NodeStateUpdater {
         } finally {
             if (useBatch) engine.endBatchUpdate?.();
         }
+
         for (const node of this.pendingBreakpoints) {
-            this.graph.engine.setNodeBreakpoint(
-                node.nodeIdx,
-                node.isBreakpoint,
-            );
+            engine.setNodeBreakpoint(node.nodeIdx, node.isBreakpoint);
         }
 
         this.pendingNodes.clear();
@@ -55,11 +76,10 @@ export class NodeStateUpdater {
         this.maxNodeIdx = -1;
 
         this.graph.pathManager.scheduleFlush();
-        setTimeout(() => startSchedulers(), 1000);
     }
 
     public update(node: GraphNode): void {
-        if (!this.loading) {
+        if (!this.loading && this.batchDepth === 0) {
             this.graph.engine.ensureNodeCapacity(node.nodeIdx + 1);
             this.graph.engine.updateNodeState(this.graph, node);
             return;
@@ -70,7 +90,7 @@ export class NodeStateUpdater {
     }
 
     public updateBreakpoint(node: GraphNode): void {
-        if (!this.loading) {
+        if (!this.loading && this.batchDepth === 0) {
             this.graph.engine.ensureNodeCapacity(node.nodeIdx + 1);
             this.graph.engine.setNodeBreakpoint(
                 node.nodeIdx,

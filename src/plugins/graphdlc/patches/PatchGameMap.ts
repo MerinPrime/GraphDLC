@@ -5,6 +5,7 @@ import type { GameMap } from '@logic-arrows/game-logic/game-map';
 import type { GraphDLC } from 'src/core/GraphDLC';
 import { Graph } from 'src/core/graph/ast/Graph';
 import type { PatchLoader } from 'src/core/PatchLoader';
+import { ArrowType } from 'src/core/utils/ArrowType';
 import type { IPatcher } from '../../Patcher';
 
 interface PrivateGameMap {
@@ -142,6 +143,48 @@ export const PatchGameMap: IPatcher = (
             ) {
                 if (this.isMain)
                     this.graph.updateArrowState(arrow, chunk, chunkX, chunkY);
+            }
+
+            public setArrowState(
+                globalX: number,
+                globalY: number,
+                type: number,
+                rotation: number,
+                flipped: boolean,
+                player: boolean = true,
+            ): void {
+                const chunk = (
+                    this as any as PrivateGameMap
+                ).getOrCreateChunkByArrowCoordinates(globalX, globalY);
+                const arrow = chunk.getArrow(
+                    globalX - chunk.x * CHUNK_SIZE,
+                    globalY - chunk.y * CHUNK_SIZE,
+                );
+
+                if (player && !arrow.canBeEdited) return;
+                if (
+                    player &&
+                    (arrow.type === ArrowType.LEVEL_SOURCE ||
+                        arrow.type === ArrowType.LEVEL_TARGET)
+                ) {
+                    return;
+                }
+
+                const typeChanged = arrow.type !== type;
+                const rotChanged = arrow.rotation !== rotation;
+                const flipChanged = arrow.flipped !== flipped;
+                if (!typeChanged && !rotChanged && !flipChanged) return;
+
+                if (typeChanged) arrow.signal = 0;
+                arrow.type = type;
+                arrow.rotation = rotation;
+                arrow.flipped = flipped;
+                chunk.setUpdated();
+                chunk.markRenderDirty();
+
+                if (this.isMain) {
+                    this.graph.updateArrowState(arrow, chunk, globalX, globalY);
+                }
             }
 
             public clearChunkIfEmpty(chunk: Chunk): void {

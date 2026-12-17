@@ -84,6 +84,15 @@ declare module '@logic-arrows/game-logic/game-map' {
             chunkY: number,
         );
 
+        setArrowState(
+            globalX: number,
+            globalY: number,
+            type: number,
+            rotation: number,
+            flipped: boolean,
+            player?: boolean,
+        ): void;
+
         getOrCreateArrow(x: number, y: number): [Chunk, Arrow];
     }
 }

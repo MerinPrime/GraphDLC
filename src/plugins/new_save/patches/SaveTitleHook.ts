@@ -9,6 +9,7 @@ export namespace SaveTitleHook {
     }
 
     export function setIsMapChanged(state: boolean): void {
+        if (_isMapChanged === state) return;
         _isMapChanged = state;
         if (isHooked && originalTitle) {
             document.title = originalTitle;

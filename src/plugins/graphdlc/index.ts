@@ -10,6 +10,7 @@ import { PatchGameRender } from './patches/PatchGameRender';
 import { PatchLangSettings } from './patches/PatchLangSettings';
 import { PatchLoad } from './patches/PatchLoad';
 import { PatchLoadShader } from './patches/PatchLoadShader';
+import { PatchPlayerArrowActions } from './patches/PatchPlayerArrowActions';
 import { PatchPlayerControls } from './patches/PatchPlayerControls';
 import { PatchPlayerUI } from './patches/PatchPlayerUI';
 import { PatchSave } from './patches/PatchSave';
@@ -30,6 +31,7 @@ const Patches = [
     PatchLangSettings,
     PatchLoad,
     PatchLoadShader,
+    PatchPlayerArrowActions,
     PatchPlayerControls,
     PatchPlayerUI,
     PatchSave,
