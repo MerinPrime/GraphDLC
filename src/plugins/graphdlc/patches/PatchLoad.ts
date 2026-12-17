@@ -14,7 +14,7 @@ export const PatchLoad: IPatcher = (
     patchLoader.addDefinitionPatch('load', (_module: typeof load) => {
         function _load(map: GameMap, buffer: number[]): void {
             if (buffer.length < 4) return;
-            map.graph.updater.beginLoading();
+            if (map.isMain) map.graph.updater.beginLoading();
             let index: number = 0;
             let version: number = buffer[index++];
             version |= buffer[index++] << 8;
@@ -54,7 +54,7 @@ export const PatchLoad: IPatcher = (
                     }
                 }
             }
-            map.graph.updater.endLoading();
+            if (map.isMain) map.graph.updater.endLoading();
         }
 
         return function safe_load(map: GameMap, buffer: number[]): void {

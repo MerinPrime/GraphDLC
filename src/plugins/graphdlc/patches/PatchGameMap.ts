@@ -17,13 +17,22 @@ export const PatchGameMap: IPatcher = (
 ) => {
     patchLoader.addDefinitionPatch('GameMap', (_module: typeof GameMap) => {
         return class GameMap extends _module {
-            public graph: Graph;
+            private _graph: Graph | null = null;
             public isMain: boolean = false;
 
             public constructor(isMain: boolean = false) {
                 super();
-                this.graph = new Graph(this);
                 this.isMain = isMain;
+            }
+
+            public get graph(): Graph {
+                if (this._graph === null) {
+                    if (!this.isMain) {
+                        console.warn('Trying to get graph from not main map');
+                    }
+                    this._graph = new Graph(this);
+                }
+                return this._graph;
             }
 
             public setArrowType(
