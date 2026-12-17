@@ -47,12 +47,11 @@ export const PatchGame: IPatcher = (
                     return false;
                 }
 
-                const copiedArrows = [
-                    ...this.selectedMap.getCopiedArrows().values(),
-                ];
-                if (copiedArrows.length !== 1) return false;
+                const copiedArrows = this.selectedMap.getCopiedArrows();
+                if (copiedArrows.size !== 1) return false;
 
-                const arrow = copiedArrows[0];
+                const arrow = copiedArrows.values().next().value;
+                if (!arrow) return false;
                 render.setSolidColor(0.2, 0.8, 0.2, 0.25);
 
                 getArrowRelations(arrow.type).forEach(([relX, relY]) => {

@@ -8,6 +8,7 @@ import {
 import type { GameMap } from '@logic-arrows/game-logic/game-map';
 import type { GameRender } from '@logic-arrows/game-render/game-render';
 import type { Game } from '@logic-arrows/player/game';
+import { PLATFORM } from '@logic-arrows/utils/platform';
 import type { GraphDLC } from 'src/core/GraphDLC';
 import { NodeSignal } from 'src/core/graph/engines/core/NodeSignal';
 import { ActiveNodeDebugFlags } from 'src/core/graph/engines/core/types/ActiveNodesDebug';
@@ -24,6 +25,20 @@ import {
 interface PrivateGame {
     gameMap: GameMap;
     readonly render: GameRender;
+    drawSelectedArrows(): void;
+}
+
+interface CopiedArrowsCache {
+    map: Map<string, Arrow>;
+    size: number;
+    rotation: number;
+    flipped: boolean;
+    firstArrow: Arrow | undefined;
+    minX: number;
+    minY: number;
+    maxX: number;
+    maxY: number;
+    entries: Array<[number, number, Arrow]>;
 }
 
 let bulkIndicesBuffer = new Uint32Array(1024);
@@ -34,7 +49,10 @@ export const PatchGame: IPatcher = (
     _graphDLC: GraphDLC,
 ) => {
     patchLoader.addDefinitionPatch('Game', (_module: typeof Game) => {
+        // @ts-expect-error overrides private base method drawSelectedArrows
         return class Game extends _module {
+            private copiedArrowsCache: CopiedArrowsCache | null = null;
+
             public constructor(canvas: HTMLCanvasElement) {
                 super(canvas);
                 const _this = this as any as PrivateGame;
@@ -296,6 +314,132 @@ export const PatchGame: IPatcher = (
                 }
 
                 render.setShowBorder(true);
+            }
+
+            private drawSelectedArrows(): void {
+                const { render } = this as any as PrivateGame;
+                if (render === null) return;
+                if (
+                    !this.drawPastedArrows ||
+                    !(PLATFORM !== 'mobile' || this.isInPasteMode)
+                ) {
+                    return;
+                }
+
+                const selectedArrows = this.selectedMap.getCopiedArrows();
+                if (selectedArrows.size <= 1) {
+                    // @ts-expect-error call base private method
+                    super.drawSelectedArrows();
+                    return;
+                }
+
+                this.screenUpdated = true;
+
+                const clampedScale = Math.max(4, Math.min(20, this.scale));
+                const alpha = 0.5 + (0.5 * (20 - clampedScale)) / (20 - 4);
+                render.setArrowAlpha(alpha);
+
+                const rotation = this.selectedMap.getRotationState();
+                const flipped = Boolean((this.selectedMap as any).flipState);
+                const firstArrow = selectedArrows.values().next().value;
+
+                let cache = this.copiedArrowsCache;
+                if (
+                    cache === null ||
+                    cache.map !== selectedArrows ||
+                    cache.size !== selectedArrows.size ||
+                    cache.rotation !== rotation ||
+                    cache.flipped !== flipped ||
+                    cache.firstArrow !== firstArrow
+                ) {
+                    let minX = Number.MAX_SAFE_INTEGER;
+                    let minY = Number.MAX_SAFE_INTEGER;
+                    let maxX = Number.MIN_SAFE_INTEGER;
+                    let maxY = Number.MIN_SAFE_INTEGER;
+                    const entries: Array<[number, number, Arrow]> = [];
+
+                    selectedArrows.forEach((arrow, key) => {
+                        const commaIdx = key.indexOf(',');
+                        const arrowX = parseInt(key.slice(0, commaIdx), 10);
+                        const arrowY = parseInt(key.slice(commaIdx + 1), 10);
+                        if (arrowX < minX) minX = arrowX;
+                        if (arrowY < minY) minY = arrowY;
+                        if (arrowX > maxX) maxX = arrowX;
+                        if (arrowY > maxY) maxY = arrowY;
+                        entries.push([arrowX, arrowY, arrow]);
+                    });
+
+                    cache = {
+                        map: selectedArrows,
+                        size: selectedArrows.size,
+                        rotation,
+                        flipped,
+                        firstArrow,
+                        minX,
+                        minY,
+                        maxX,
+                        maxY,
+                        entries,
+                    };
+                    this.copiedArrowsCache = cache;
+                }
+
+                const pivot = this.getCurrentPivotPoint();
+                let pivotX = pivot[0];
+                let pivotY = pivot[1];
+                if (rotation % 2 === 1) {
+                    [pivotX, pivotY] = [pivot[1], pivot[0]];
+                }
+
+                const offsetX = Math.floor((cache.minX + cache.maxX) * pivotX);
+                const offsetY = Math.floor((cache.minY + cache.maxY) * pivotY);
+
+                let baseX: number;
+                let baseY: number;
+                if (this.isInPasteMode) {
+                    const centerScreenX =
+                        this.width / 2 / window.devicePixelRatio;
+                    const centerScreenY =
+                        this.height / 2 / window.devicePixelRatio;
+                    baseX =
+                        (centerScreenX * window.devicePixelRatio) / this.scale -
+                        this.offset[0] / CELL_SIZE;
+                    baseY =
+                        (centerScreenY * window.devicePixelRatio) / this.scale -
+                        this.offset[1] / CELL_SIZE;
+                    baseX = Math.round(baseX - (baseX < 0 ? 1 : 0));
+                    baseY = Math.round(baseY - (baseY < 0 ? 1 : 0));
+                } else {
+                    baseX = this.mousePosition[0];
+                    baseY = this.mousePosition[1];
+                }
+
+                const scale = this.scale;
+                const alignX =
+                    (this.offset[0] * scale) / CELL_SIZE + scale * 0.025;
+                const alignY =
+                    (this.offset[1] * scale) / CELL_SIZE + scale * 0.025;
+                const shiftX = baseX - offsetX;
+                const shiftY = baseY - offsetY;
+                const maxScreenX = this.width;
+                const maxScreenY = this.height;
+                const entries = cache.entries;
+
+                for (let i = 0; i < entries.length; i++) {
+                    const [arrowX, arrowY, arrow] = entries[i];
+                    const x = (arrowX + shiftX) * scale + alignX;
+                    if (x < -scale || x > maxScreenX) continue;
+                    const y = (arrowY + shiftY) * scale + alignY;
+                    if (y < -scale || y > maxScreenY) continue;
+                    render.drawArrow(
+                        x,
+                        y,
+                        arrow.type,
+                        arrow.signal,
+                        arrow.rotation % 4,
+                        arrow.flipped,
+                    );
+                }
             }
         };
     });

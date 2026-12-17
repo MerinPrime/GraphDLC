@@ -223,17 +223,34 @@ export async function loadInSelectedMap(
 
     let minX = Infinity;
     let minY = Infinity;
-    let placedCount = 0;
+    const xs: number[] = [];
+    const ys: number[] = [];
+    const types: number[] = [];
+    const rotations: number[] = [];
+    const flips: boolean[] = [];
 
-    visitCells((x, y, type) => {
+    visitCells((x, y, type, flags) => {
         if (type === ArrowType.EMPTY) return;
 
-        minX = Math.min(minX, x);
-        minY = Math.min(minY, y);
-        placedCount++;
+        if (x < minX) minX = x;
+        if (y < minY) minY = y;
+
+        const { rotation, flipped } = decoder(flags);
+        const normalized = normalizeCellForBrowser(
+            type,
+            rotation,
+            flipped,
+            version,
+        );
+
+        xs.push(x);
+        ys.push(y);
+        types.push(normalized.type);
+        rotations.push(normalized.rotation);
+        flips.push(normalized.flipped);
     });
 
-    if (placedCount === 0 || !Number.isFinite(minX) || !Number.isFinite(minY)) {
+    if (xs.length === 0 || !Number.isFinite(minX) || !Number.isFinite(minY)) {
         throw new Error('No arrows found');
     }
 
@@ -250,26 +267,16 @@ export async function loadInSelectedMap(
     // @ts-expect-error
     selectedMap.flipState = false;
 
-    visitCells((x, y, type, flags) => {
-        if (type === ArrowType.EMPTY) return;
-
-        const { rotation, flipped } = decoder(flags);
-        const normalized = normalizeCellForBrowser(
-            type,
-            rotation,
-            flipped,
-            version,
-        );
-
-        const normX = x - minX;
-        const normY = y - minY;
+    for (let i = 0; i < xs.length; i++) {
+        const normX = xs[i] - minX;
+        const normY = ys[i] - minY;
 
         // @ts-expect-error
         const [_, arrow] = selectedMap.tempMap.getOrCreateArrow(normX, normY);
 
-        arrow.type = normalized.type;
-        arrow.rotation = normalized.rotation;
-        arrow.flipped = normalized.flipped;
+        arrow.type = types[i];
+        arrow.rotation = rotations[i];
+        arrow.flipped = flips[i];
         arrow.canBeEdited = true;
 
         const key = `${normX},${normY}`;
@@ -277,5 +284,5 @@ export async function loadInSelectedMap(
         selectedMap.arrowsToPutOriginal.set(key, arrow);
         // @ts-expect-error
         selectedMap.arrowsToPut.set(key, arrow);
-    });
+    }
 }
