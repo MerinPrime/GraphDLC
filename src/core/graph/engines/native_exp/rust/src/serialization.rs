@@ -1,7 +1,7 @@
 use crate::consts::*;
 use crate::cycle::CycleState;
 use crate::state::GraphState;
-use crate::time_wheel::INLINE_BUCKET_CAP;
+use crate::time_wheel::{INLINE_BUCKET_CAP, SHORT_WHEEL_MASK};
 use std::collections::HashSet;
 
 pub struct BufferWriter {
@@ -121,6 +121,11 @@ pub fn serialize_state(state: &GraphState) -> Vec<u8> {
     }
 
     let mut non_empty_buckets = Vec::new();
+    for (slot, b) in state.time_wheel.short_buckets.iter().enumerate() {
+        if b.len > 0 {
+            non_empty_buckets.push(((slot as u32) | 0x8000_0000, b));
+        }
+    }
     for (slot, b) in state.time_wheel.buckets.iter().enumerate() {
         if b.len > 0 {
             non_empty_buckets.push((slot as u32, b));
@@ -358,12 +363,23 @@ pub fn deserialize_state(state: &mut GraphState, data: &[u8]) {
     if reader.offset < reader.data.len() {
         let non_empty_buckets = reader.read_u32() as usize;
         for _ in 0..non_empty_buckets {
-            let slot = reader.read_u32() as usize;
+            let slot_raw = reader.read_u32();
+            let is_short = (slot_raw & 0x8000_0000) != 0;
             let len = reader.read_u32();
             for _ in 0..len {
                 let val = reader.read_u32();
                 let owner = reader.read_u32();
-                state.time_wheel.schedule_raw_owned(slot, val, owner);
+                if is_short {
+                    state.time_wheel.schedule_short_raw_owned(
+                        (slot_raw as usize) & SHORT_WHEEL_MASK,
+                        val,
+                        owner,
+                    );
+                } else {
+                    state
+                        .time_wheel
+                        .schedule_raw_owned(slot_raw as usize, val, owner);
+                }
             }
         }
     }
