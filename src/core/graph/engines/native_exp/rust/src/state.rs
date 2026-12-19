@@ -208,6 +208,7 @@ pub struct GraphState {
     pub detected_links: Vec<Option<u32>>,
     pub in_changed_list: Vec<u64>,
     pub has_external_marks: bool,
+    pub changed_needs_prune: bool,
     pub has_blockers: bool,
     pub has_cycles: bool,
     pub render_signals: Vec<u8>,
@@ -268,6 +269,7 @@ impl GraphState {
             detected_links: vec![None; 4096],
             in_changed_list: vec![0; 64],
             has_external_marks: false,
+            changed_needs_prune: false,
             has_blockers: false,
             has_cycles: false,
             render_signals: vec![0; 4096],
@@ -309,6 +311,7 @@ impl GraphState {
         self.in_changed_list.clear();
         self.in_changed_list.resize(64, 0);
         self.has_external_marks = false;
+        self.changed_needs_prune = false;
         self.has_blockers = false;
         self.has_cycles = false;
         self.render_signals.clear();
@@ -661,6 +664,17 @@ impl GraphState {
         self.has_external_marks = false;
     }
 
+    #[cold]
+    #[inline(never)]
+    fn prune_path_nodes_from_changed(&mut self) {
+        let cold = &self.cold_nodes;
+        self.changed_nodes
+            .retain(|&x| (x as usize) >= cold.len() || !cold[x as usize].is_in_path);
+        self.temp_changed_nodes
+            .retain(|&x| (x as usize) >= cold.len() || !cold[x as usize].is_in_path);
+        self.changed_needs_prune = false;
+    }
+
     #[inline(always)]
     pub fn update_state(&mut self) {
         self.run_ticks_fast(1);
@@ -669,6 +683,9 @@ impl GraphState {
     pub fn run_ticks_fast(&mut self, count: u32) {
         if count == 0 {
             return;
+        }
+        if self.changed_needs_prune {
+            self.prune_path_nodes_from_changed();
         }
         match (self.has_blockers, self.has_cycles, self.has_paths) {
             (false, false, false) => self.run_ticks_fast_impl::<false, false, false>(count),
@@ -2115,9 +2132,9 @@ impl GraphState {
             }
         }
 
-        self.changed_nodes.retain(|x| !internal_map.contains_key(x));
-        self.temp_changed_nodes
-            .retain(|x| !internal_map.contains_key(x));
+        if !self.changed_nodes.is_empty() || !self.temp_changed_nodes.is_empty() {
+            self.changed_needs_prune = true;
+        }
 
         for (local_i, &node) in internal_nodes.iter().enumerate() {
             let node_idx = node.node_idx;
