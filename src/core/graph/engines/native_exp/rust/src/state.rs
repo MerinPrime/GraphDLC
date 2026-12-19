@@ -1791,22 +1791,82 @@ impl GraphState {
         if idx >= self.paths.len() || !self.paths[idx].is_valid() {
             return;
         }
-        let path = &self.paths[idx];
-        let tc = path.targets_count as usize;
-        if tc == 0 {
-            return;
-        }
-        if tc == 1 {
-            self.time_wheel.cancel_targets(&[path.single_target_node]);
-            return;
-        }
-        let start = path.targets_start as usize;
-        let end = start + tc;
-        let mut targets = Vec::with_capacity(tc);
-        for i in start..end {
-            targets.push(self.all_path_targets[i].target_node);
-        }
+        let targets: Vec<u32> = {
+            let path = &self.paths[idx];
+            let tc = path.targets_count as usize;
+            if tc == 0 {
+                return;
+            }
+            if tc == 1 {
+                vec![path.single_target_node]
+            } else {
+                let start = path.targets_start as usize;
+                self.all_path_targets[start..start + tc]
+                    .iter()
+                    .map(|pt| pt.target_node)
+                    .collect()
+            }
+        };
+
         self.time_wheel.cancel_targets(&targets);
+
+        let current_tick = self.tick;
+        let paths_len = self.paths.len();
+        for other_idx in 0..paths_len {
+            if other_idx == idx || !self.paths[other_idx].is_valid() {
+                continue;
+            }
+            let tc = self.paths[other_idx].targets_count as usize;
+            let ts = self.paths[other_idx].targets_start as usize;
+            for t_i in 0..tc {
+                let pt = self.all_path_targets[ts + t_i];
+                if !targets.contains(&pt.target_node) {
+                    continue;
+                }
+                let leaf_local_idx = self.paths_cold[other_idx].target_leaves[t_i] as usize;
+                let d = self.paths_cold[other_idx].topology[leaf_local_idx].dist as u64;
+                let p_hot = &mut self.paths[other_idx];
+                let p_cold = &mut self.paths_cold[other_idx];
+
+                let mut prev = if current_tick == 0 {
+                    if p_cold.has_init_state {
+                        p_cold.topology[leaf_local_idx].init_last
+                    } else {
+                        false
+                    }
+                } else {
+                    let leaf_dist = p_cold.topology[leaf_local_idx].dist;
+                    p_hot.node_signal_at(p_cold, current_tick - 1, leaf_dist, leaf_local_idx as u32)
+                };
+
+                let mut cur_local = leaf_local_idx;
+                for m in 0..d {
+                    let cur_dist = p_cold.topology[cur_local].dist;
+                    let cur =
+                        p_hot.node_signal_at(p_cold, current_tick, cur_dist, cur_local as u32);
+                    if cur != prev {
+                        self.time_wheel.schedule_for_path(
+                            other_idx as u32,
+                            pt.target_node,
+                            cur,
+                            current_tick + m,
+                        );
+                        prev = cur;
+                    }
+                    cur_local = p_cold.topology[cur_local].parent_local_idx as usize;
+                }
+
+                let entry_active = p_hot.input_active;
+                if entry_active != prev {
+                    self.time_wheel.schedule_for_path(
+                        other_idx as u32,
+                        pt.target_node,
+                        entry_active,
+                        current_tick + d,
+                    );
+                }
+            }
+        }
     }
 
     pub fn on_path_build(
