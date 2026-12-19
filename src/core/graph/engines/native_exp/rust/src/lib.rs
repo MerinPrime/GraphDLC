@@ -638,6 +638,9 @@ pub extern "C" fn copy_dirty_chunks_in_viewport(
 #[no_mangle]
 pub extern "C" fn set_node_signal_export(node_idx: u32, signal: u8) {
     let state = get_state();
+    if (node_idx as usize) >= state.nodes.len() {
+        return;
+    }
 
     let (
         is_in_cycle,
@@ -665,7 +668,7 @@ pub extern "C" fn set_node_signal_export(node_idx: u32, signal: u8) {
 
     if is_in_cycle && head_type == CYCLE_HEAD_TYPE_NONE {
         let tick = state.tick;
-        let Some(ref mut cycle_state) = state.cycles[cycle_idx as usize] else {
+        let Some(Some(ref mut cycle_state)) = state.cycles.get_mut(cycle_idx as usize) else {
             return;
         };
         if signal == NODE_SIGNAL_NONE {
@@ -684,7 +687,9 @@ pub extern "C" fn set_node_signal_export(node_idx: u32, signal: u8) {
         }
     }
 
-    state.make_dirty_chunk(chunk_idx);
+    if (chunk_idx as usize) < state.chunks.len() {
+        state.make_dirty_chunk(chunk_idx);
+    }
 }
 
 #[no_mangle]

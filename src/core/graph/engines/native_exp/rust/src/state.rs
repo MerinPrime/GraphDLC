@@ -609,11 +609,17 @@ impl GraphState {
     pub fn mark_node_as_changed_non_temp(&mut self, node_idx: u32) {
         if !self.has_external_marks {
             for &idx in &self.changed_nodes {
-                self.in_changed_list[(idx >> 6) as usize] |= 1u64 << (idx & 63);
+                let word = (idx >> 6) as usize;
+                if word < self.in_changed_list.len() {
+                    self.in_changed_list[word] |= 1u64 << (idx & 63);
+                }
             }
             self.has_external_marks = true;
         }
         let word = (node_idx >> 6) as usize;
+        if word >= self.in_changed_list.len() {
+            self.in_changed_list.resize(word + 1, 0);
+        }
         let bit = 1u64 << (node_idx & 63);
         if self.in_changed_list[word] & bit != 0 {
             return;
@@ -1750,6 +1756,9 @@ impl GraphState {
         }
 
         let topo_len = self.paths_cold[p_idx].topology.len();
+        if target_local >= topo_len {
+            return;
+        }
         let mut materialized = Vec::with_capacity(topo_len);
         for i in 0..topo_len {
             let d = self.paths_cold[p_idx].topology[i].dist;
@@ -1836,11 +1845,19 @@ impl GraphState {
             let tc = self.paths[other_idx].targets_count as usize;
             let ts = self.paths[other_idx].targets_start as usize;
             for t_i in 0..tc {
+                if ts + t_i >= self.all_path_targets.len()
+                    || t_i >= self.paths_cold[other_idx].target_leaves.len()
+                {
+                    break;
+                }
                 let pt = self.all_path_targets[ts + t_i];
                 if !targets.contains(&pt.target_node) {
                     continue;
                 }
                 let leaf_local_idx = self.paths_cold[other_idx].target_leaves[t_i] as usize;
+                if leaf_local_idx >= self.paths_cold[other_idx].topology.len() {
+                    continue;
+                }
                 let d = self.paths_cold[other_idx].topology[leaf_local_idx].dist as u64;
                 let p_hot = &mut self.paths[other_idx];
                 let p_cold = &mut self.paths_cold[other_idx];
@@ -1858,6 +1875,9 @@ impl GraphState {
 
                 let mut cur_local = leaf_local_idx;
                 for m in 0..d {
+                    if cur_local >= p_cold.topology.len() {
+                        break;
+                    }
                     let cur_dist = p_cold.topology[cur_local].dist;
                     let cur =
                         p_hot.node_signal_at(p_cold, current_tick, cur_dist, cur_local as u32);

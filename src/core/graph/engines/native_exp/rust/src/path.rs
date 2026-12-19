@@ -252,8 +252,14 @@ impl PathHot {
                 return false;
             }
             let mut cur = local_idx as usize;
+            if cur >= cold.topology.len() {
+                return false;
+            }
             for _ in 0..elapsed {
                 cur = cold.topology[cur].parent_local_idx as usize;
+                if cur >= cold.topology.len() {
+                    return false;
+                }
             }
             return cold.topology[cur].init_sig;
         }

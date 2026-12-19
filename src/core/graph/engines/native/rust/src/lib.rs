@@ -330,6 +330,9 @@ pub extern "C" fn copy_dirty_chunks(out_ptr: *mut u32, mark_undirty: i32) -> u32
 #[no_mangle]
 pub extern "C" fn set_node_signal_export(node_idx: u32, signal: u8) {
     let state = get_state();
+    if (node_idx as usize) >= state.nodes.len() {
+        return;
+    }
 
     let (is_in_cycle, head_type, cycle_idx, cycle_offset, chunk_idx) = {
         let node = &state.nodes[node_idx as usize];
