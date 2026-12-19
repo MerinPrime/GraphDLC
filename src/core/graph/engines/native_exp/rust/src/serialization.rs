@@ -138,11 +138,9 @@ pub fn serialize_state(state: &GraphState) -> Vec<u8> {
         let inline_len = (b.len as usize).min(INLINE_BUCKET_CAP);
         for i in 0..inline_len {
             writer.write_u32(b.inline[i]);
-            writer.write_u32(b.inline_owners[i]);
         }
         for i in 0..b.spill.len() {
             writer.write_u32(b.spill[i]);
-            writer.write_u32(b.spill_owners[i]);
         }
     }
 
@@ -368,17 +366,12 @@ pub fn deserialize_state(state: &mut GraphState, data: &[u8]) {
             let len = reader.read_u32();
             for _ in 0..len {
                 let val = reader.read_u32();
-                let owner = reader.read_u32();
                 if is_short {
-                    state.time_wheel.schedule_short_raw_owned(
-                        (slot_raw as usize) & SHORT_WHEEL_MASK,
-                        val,
-                        owner,
-                    );
-                } else {
                     state
                         .time_wheel
-                        .schedule_raw_owned(slot_raw as usize, val, owner);
+                        .schedule_short_raw((slot_raw as usize) & SHORT_WHEEL_MASK, val);
+                } else {
+                    state.time_wheel.schedule_raw(slot_raw as usize, val);
                 }
             }
         }

@@ -667,6 +667,9 @@ impl GraphState {
     }
 
     pub fn run_ticks_fast(&mut self, count: u32) {
+        if count == 0 {
+            return;
+        }
         match (self.has_blockers, self.has_cycles, self.has_paths) {
             (false, false, false) => self.run_ticks_fast_impl::<false, false, false>(count),
             (true, false, false) => self.run_ticks_fast_impl::<true, false, false>(count),
@@ -750,7 +753,6 @@ impl GraphState {
                             }
                         }
                         s_bucket.spill.clear();
-                        s_bucket.spill_owners.clear();
                     }
                     s_bucket.len = 0;
                 }
@@ -790,7 +792,6 @@ impl GraphState {
                                 }
                             }
                             bucket.spill.clear();
-                            bucket.spill_owners.clear();
                         }
                         bucket.len = 0;
                     }
@@ -1781,8 +1782,31 @@ impl GraphState {
             u64::MAX
         };
 
-        self.time_wheel.cancel_all_for_path(path_idx);
+        self.cancel_path_events(path_idx);
         self.schedule_path_initial_events(path_idx, source_was_on);
+    }
+
+    fn cancel_path_events(&mut self, path_idx: u32) {
+        let idx = path_idx as usize;
+        if idx >= self.paths.len() || !self.paths[idx].is_valid() {
+            return;
+        }
+        let path = &self.paths[idx];
+        let tc = path.targets_count as usize;
+        if tc == 0 {
+            return;
+        }
+        if tc == 1 {
+            self.time_wheel.cancel_targets(&[path.single_target_node]);
+            return;
+        }
+        let start = path.targets_start as usize;
+        let end = start + tc;
+        let mut targets = Vec::with_capacity(tc);
+        for i in start..end {
+            targets.push(self.all_path_targets[i].target_node);
+        }
+        self.time_wheel.cancel_targets(&targets);
     }
 
     pub fn on_path_build(
@@ -1799,7 +1823,7 @@ impl GraphState {
 
         let idx = path_idx as usize;
         if idx < self.paths.len() && self.paths[idx].is_valid() {
-            self.time_wheel.cancel_all_for_path(path_idx);
+            self.cancel_path_events(path_idx);
             self.dead_path_targets += self.paths[idx].targets_count as usize;
             self.paths[idx] = PathHot::empty();
             self.paths_cold[idx] = PathCold::empty();
@@ -2112,7 +2136,7 @@ impl GraphState {
             }
         }
 
-        self.time_wheel.cancel_all_for_path(path_idx);
+        self.cancel_path_events(path_idx);
 
         let s_idx = source_idx as usize;
         if s_idx < self.node_paths.len() {
@@ -2207,5 +2231,4 @@ impl GraphState {
             }
         }
     }
-
 }
