@@ -21,13 +21,16 @@ export const PatchGamePage: IPatcher = (
             };
 
             private canSave: boolean = true;
+            private hasSaveAccess: boolean = true;
 
             public constructor(mapInfo: MapInfo) {
                 super(mapInfo);
 
                 SaveTitleHook.tryHook();
+                this.updateIsMapChanged(false);
+
                 this.beforeUnloadHandler = (event: BeforeUnloadEvent) => {
-                    if (SaveTitleHook.isMapChanged()) {
+                    if (this.hasSaveAccess && SaveTitleHook.isMapChanged()) {
                         event.preventDefault();
                         return '';
                     }
@@ -54,19 +57,28 @@ export const PatchGamePage: IPatcher = (
 
             public async doMapSave(): Promise<void> {
                 if (SaveModeSetting.value === SaveMode.NEVER) return;
+                if (!this.hasSaveAccess) return;
+                if (!SaveTitleHook.isMapChanged()) return;
                 // @ts-expect-error
                 super.autosave();
             }
 
             public async autosave(): Promise<void> {
                 if (SaveModeSetting.value !== SaveMode.NORMAL) return;
+                if (!this.hasSaveAccess) return;
+                if (!SaveTitleHook.isMapChanged()) return;
                 // @ts-expect-error
                 super.autosave();
             }
 
             public async dispose(): Promise<void> {
-                if (SaveModeSetting.value !== SaveMode.NORMAL)
+                if (
+                    SaveModeSetting.value !== SaveMode.NORMAL ||
+                    !this.hasSaveAccess ||
+                    !SaveTitleHook.isMapChanged()
+                ) {
                     this.canSave = false;
+                }
                 await super.dispose();
                 SaveTitleHook.tryUnhook();
                 SaveModeSetting.onChange.remove(this.settingHook);
@@ -84,10 +96,15 @@ export const PatchGamePage: IPatcher = (
             }
 
             public async saveMap(buffer: number[]): Promise<number> {
-                if (!this.canSave) return -1;
+                if (!this.canSave || !this.hasSaveAccess) return -1;
+                const savedRevision = SaveTitleHook.getRevision();
                 // @ts-expect-error
                 const status = await super.saveMap(buffer);
-                if (status === 200) this.updateIsMapChanged(false);
+                if (status === 200) {
+                    SaveTitleHook.markSaved(savedRevision);
+                } else if (status === 403 || status === 401 || status === 404) {
+                    this.hasSaveAccess = false;
+                }
                 return status;
             }
         };

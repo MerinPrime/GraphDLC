@@ -8,6 +8,7 @@ import type { GraphDLC } from 'src/core/GraphDLC';
 import type { PatchLoader } from 'src/core/PatchLoader';
 import type { IPatcher } from '../../Patcher';
 import { SaveMode, SaveModeSetting } from '../settings/SaveModeSetting';
+import { SaveTitleHook } from './SaveTitleHook';
 
 export const PatchUIMenu: IPatcher = (
     patchLoader: PatchLoader,
@@ -27,7 +28,7 @@ export const PatchUIMenu: IPatcher = (
             ) {
                 super(parent, mapInfo, game);
 
-                if (_save.val && _Utils.val) {
+                if (SaveTitleHook.isMapChanged() && _save.val && _Utils.val) {
                     const buffer: number[] = _save.val(game.gameMap);
                     const data: string = _Utils.val.arrayBufferToBase64(buffer);
                     if (data === mapInfo.data) {
@@ -38,6 +39,7 @@ export const PatchUIMenu: IPatcher = (
 
             public async saveMap(mapInfo: MapInfo, game: Game): Promise<void> {
                 if (SaveModeSetting.value !== SaveMode.NORMAL) return;
+                if (!SaveTitleHook.isMapChanged()) return;
                 // @ts-expect-error
                 await super.saveMap(mapInfo, game);
             }

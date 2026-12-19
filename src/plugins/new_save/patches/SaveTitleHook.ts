@@ -3,14 +3,28 @@ export namespace SaveTitleHook {
     let originalTitle: string | null = null;
     let _isMapChanged: boolean = false;
     let state: boolean = false;
+    let revision: number = 0;
 
     export function isMapChanged(): boolean {
         return _isMapChanged;
     }
 
-    export function setIsMapChanged(state: boolean): void {
-        if (_isMapChanged === state) return;
-        _isMapChanged = state;
+    export function getRevision(): number {
+        return revision;
+    }
+
+    export function markSaved(savedRevision: number): void {
+        if (revision === savedRevision) {
+            setIsMapChanged(false);
+        }
+    }
+
+    export function setIsMapChanged(newState: boolean): void {
+        if (newState) {
+            revision++;
+        }
+        if (_isMapChanged === newState) return;
+        _isMapChanged = newState;
         if (isHooked && originalTitle) {
             document.title = originalTitle;
         }
