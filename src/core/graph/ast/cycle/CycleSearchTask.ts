@@ -132,7 +132,7 @@ export class CycleSearchTask implements ITask<void> {
                 component.push(node);
             } while (node !== v);
 
-            if (component.length >= 2) this.handleComponent(component);
+            if (component.length >= 4) this.handleComponent(component);
         }
 
         if (this.callStack.length > 0) {

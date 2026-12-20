@@ -641,7 +641,7 @@ export class CycleManager implements IGraphListener {
     }
 
     private handleCycleCandidate(path: GraphNode[]): void {
-        if (path.length < 2) return;
+        if (path.length < 4) return;
 
         const key = this.getCycleKey(path);
         if (this.internalCycles.has(key)) return;

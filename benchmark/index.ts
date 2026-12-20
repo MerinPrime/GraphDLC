@@ -4,9 +4,14 @@ import { GameMap } from '@logic-arrows/game-logic/game-map';
 import { load } from '@logic-arrows/utils/load';
 import { Graph } from 'src/core/graph/ast/Graph';
 import { NodeSignal } from 'src/core/graph/engines/core/NodeSignal';
+import type { IEngine } from 'src/core/graph/engines/core/types/IEngine';
 import { instantiateRustEngine } from 'src/core/graph/engines/native_exp/loader';
 import { NativeExpEngine } from 'src/core/graph/engines/native_exp/NativeExpEngine';
-import { GraphEngineSetting } from 'src/plugins/graphdlc/settings/performance/GraphEngineSetting';
+import { RawEngine } from 'src/core/graph/engines/raw/RawEngine';
+import {
+    GraphEngine,
+    GraphEngineSetting,
+} from 'src/plugins/graphdlc/settings/performance/GraphEngineSetting';
 import { StaticSeedSetting } from 'src/plugins/graphdlc/settings/tools/StaticSeedSetting';
 
 export const MAP_DATA = 'benchmark/computer.txt';
@@ -41,18 +46,27 @@ function parseMapBuffer(input: string | number[]): number[] {
     throw new Error('Unsupported map format');
 }
 
+type EngineKind = 'native_exp' | 'raw';
+
 function loadMapIntoGraph(
     mapBuffer: number[],
     enablePaths: boolean,
-): { map: GameMap; graph: Graph; engine: NativeExpEngine } {
-    GraphEngineSetting.value = 1;
+    kind: EngineKind = 'native_exp',
+): { map: GameMap; graph: Graph; engine: IEngine } {
+    GraphEngineSetting.value =
+        kind === 'raw'
+            ? GraphEngine.STANDARD
+            : enablePaths
+              ? GraphEngine.NATIVE_EXP_WITH_PATHES
+              : GraphEngine.NATIVE_EXP;
     StaticSeedSetting.value = FIXED_SEED;
 
     const map = new GameMap();
     const graph = new Graph(map);
     load(map, mapBuffer);
 
-    const engine = new NativeExpEngine(enablePaths);
+    const engine: IEngine =
+        kind === 'raw' ? new RawEngine() : new NativeExpEngine(enablePaths);
     graph.engine = engine;
 
     graph.updater.beginLoading();
@@ -83,7 +97,7 @@ function loadMapIntoGraph(
 
 function activateCoord(
     graph: Graph,
-    engine: NativeExpEngine,
+    engine: IEngine,
     coords: readonly [number, number],
 ): number {
     const [x, y] = coords;
@@ -102,7 +116,13 @@ function sleepSync(ms: number): void {
     Atomics.wait(sleepBuffer, 0, 0, ms);
 }
 
-function runTarget(mapBuffer: number[], enablePaths: boolean): {
+function runTarget(
+    mapBuffer: number[],
+    enablePaths: boolean,
+    kind: EngineKind = 'native_exp',
+    ticksPerSample: number = TICKS_PER_SAMPLE,
+    preRunTicks: number = PRE_RUN_TICKS,
+): {
     name: string;
     nodes: number;
     meanTps: number;
@@ -112,10 +132,13 @@ function runTarget(mapBuffer: number[], enablePaths: boolean): {
     maxTps: number;
     tpsList: number[];
 } {
-    const name = enablePaths
-        ? 'NativeExp (With Paths)'
-        : 'NativeExp (No Paths)';
-    const { graph, engine } = loadMapIntoGraph(mapBuffer, enablePaths);
+    const name =
+        kind === 'raw'
+            ? 'Raw'
+            : enablePaths
+              ? 'NativeExp (With Paths)'
+              : 'NativeExp (No Paths)';
+    const { graph, engine } = loadMapIntoGraph(mapBuffer, enablePaths, kind);
 
     StaticSeedSetting.value = FIXED_SEED;
     engine.reset();
@@ -132,13 +155,13 @@ function runTarget(mapBuffer: number[], enablePaths: boolean): {
 
     const secondIdx = activateCoord(graph, engine, SECOND_ACTIVATE_COORDS);
     console.log(
-        `[Benchmark] ${name}: activated [${SECOND_ACTIVATE_COORDS[0]}, ${SECOND_ACTIVATE_COORDS[1]}] (nodeIdx=${secondIdx}), running ${PRE_RUN_TICKS.toLocaleString()} pre-run ticks...`,
+        `[Benchmark] ${name}: activated [${SECOND_ACTIVATE_COORDS[0]}, ${SECOND_ACTIVATE_COORDS[1]}] (nodeIdx=${secondIdx}), running ${preRunTicks.toLocaleString()} pre-run ticks...`,
     );
     const preStart = performance.now();
-    engine.runManyTicks(PRE_RUN_TICKS);
+    engine.runManyTicks(preRunTicks);
     const preSec = (performance.now() - preStart) / 1000;
     console.log(
-        `[Benchmark] ${name}: 1M pre-run done in ${(preSec * 1000).toFixed(1)}ms (~${Math.round(PRE_RUN_TICKS / preSec).toLocaleString()} TPS, tick=${engine.getTick()}, isChanged=${engine.isChanged()})`,
+        `[Benchmark] ${name}: pre-run done in ${(preSec * 1000).toFixed(1)}ms (~${Math.round(preRunTicks / preSec).toLocaleString()} TPS, tick=${engine.getTick()}, isChanged=${engine.isChanged()})`,
     );
 
     if (process.argv.includes('--diag')) {
@@ -194,9 +217,9 @@ function runTarget(mapBuffer: number[], enablePaths: boolean): {
     for (let sample = 0; sample < SAMPLES; sample++) {
         sleepSync(50);
         const start = performance.now();
-        engine.runManyTicks(TICKS_PER_SAMPLE);
+        engine.runManyTicks(ticksPerSample);
         const elapsedSec = (performance.now() - start) / 1000;
-        const tps = TICKS_PER_SAMPLE / elapsedSec;
+        const tps = ticksPerSample / elapsedSec;
         tpsList.push(tps);
         console.log(
             `[Benchmark] ${name} sample ${sample + 1}/${SAMPLES}: ${Math.round(tps).toLocaleString()} TPS (${(elapsedSec * 1000).toFixed(1)}ms, tick=${engine.getTick()})`,
@@ -271,14 +294,21 @@ export function runBenchmark(): void {
         return;
     }
     const compare = process.argv.includes('--compare');
+    const rawOnly = process.argv.includes('--raw');
 
-    const results = [runTarget(mapBuffer, true)];
+    const results = rawOnly
+        ? [runTarget(mapBuffer, false, 'raw', 50_000, 100_000)]
+        : [runTarget(mapBuffer, true, 'native_exp')];
     if (compare) {
-        results.push(runTarget(mapBuffer, false));
+        if (!rawOnly) {
+            results.push(runTarget(mapBuffer, false, 'native_exp'));
+            results.push(runTarget(mapBuffer, false, 'raw', 50_000, 100_000));
+        }
     }
 
+    const usedTicks = rawOnly ? 50_000 : TICKS_PER_SAMPLE;
     console.log(
-        `\nSeed: ${FIXED_SEED} | Samples: ${SAMPLES} × ${TICKS_PER_SAMPLE.toLocaleString()} ticks (after ${WAIT_AFTER_FIRST_TICKS.toLocaleString()} + ${PRE_RUN_TICKS.toLocaleString()} ticks)\n`,
+        `\nSeed: ${FIXED_SEED} | Samples: ${SAMPLES} × ${usedTicks.toLocaleString()} ticks (raw uses 50,000 ticks/sample after 100,000 pre-run)\n`,
     );
     console.table(
         results.map((r) => ({

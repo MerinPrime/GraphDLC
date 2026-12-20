@@ -743,9 +743,11 @@ impl GraphState {
             .saturating_add(count as u64)
             .saturating_sub(WHEEL_SIZE as u64);
         let mut swapped = false;
+        let deferred_ops_ptr: *mut Vec<(u32, u32, u8)> = &mut self.deferred_head_ops;
 
         for _ in 0..count {
             let mut write_ptr = next_ptr;
+            let mut has_deferred_ops = false;
 
             if HAS_PATHS {
                 let short_slot = (tick as usize) & SHORT_WHEEL_MASK;
@@ -876,12 +878,15 @@ impl GraphState {
                                 _ => {}
                             }
                         } else {
-                            Self::push_deferred_head_op(
-                                &mut self.deferred_head_ops,
-                                cycle_idx,
-                                cycle_offset,
-                                cycle_head_type,
-                            );
+                            has_deferred_ops = true;
+                            unsafe {
+                                Self::push_deferred_head_op(
+                                    &mut *deferred_ops_ptr,
+                                    cycle_idx,
+                                    cycle_offset,
+                                    cycle_head_type,
+                                );
+                            }
                         }
 
                         if node.flags & FLAG_IS_CHANGED == 0 {
@@ -1158,8 +1163,10 @@ impl GraphState {
                 }
             }
 
-            if HAS_CYCLES && !self.deferred_head_ops.is_empty() {
-                Self::apply_deferred_head_ops(cycles_ptr, &mut self.deferred_head_ops, tick);
+            if HAS_CYCLES && has_deferred_ops {
+                unsafe {
+                    Self::apply_deferred_head_ops(cycles_ptr, &mut *deferred_ops_ptr, tick);
+                }
             }
 
             len = unsafe { keep_ptr.offset_from(next_ptr) as usize };
@@ -1335,7 +1342,7 @@ impl GraphState {
                         false
                     }
                 } else {
-                    self.nodes[detected_idx as usize].signal != NODE_SIGNAL_NONE
+                    self.nodes[detected_idx as usize].last_signal != NODE_SIGNAL_NONE
                 };
                 signals_count = is_on as u8;
             }
@@ -1599,6 +1606,8 @@ impl GraphState {
             if cold.cycle_idx == cycle_idx {
                 cold.cycle_idx = 0;
                 cold.cycle_offset = 0;
+                cold.head_type = CYCLE_HEAD_TYPE_NONE;
+                cold.is_in_cycle = false;
                 self.nodes[head_idx as usize].flags &= !(FLAG_IS_CYCLE_HEAD | FLAG_IS_READ_HEAD);
             }
         }
@@ -2325,6 +2334,8 @@ impl GraphState {
                 restored_states.push((node_idx, is_active, was_active));
             }
 
+            self.cancel_path_events(path_idx);
+
             self.dead_path_targets += self.paths[idx].targets_count as usize;
             self.paths[idx] = PathHot::empty();
             self.paths_cold[idx] = PathCold::empty();
@@ -2339,8 +2350,6 @@ impl GraphState {
                 restored_states.push((node_idx, false, false));
             }
         }
-
-        self.cancel_path_events(path_idx);
 
         let s_idx = source_idx as usize;
         if s_idx < self.node_paths.len() {

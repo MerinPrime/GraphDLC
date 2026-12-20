@@ -98,7 +98,11 @@ pub extern "C" fn update_node_state(
 
     let existing_flags = state.nodes[node_idx as usize].flags;
     let mut flags = existing_flags
-        & (FLAG_IS_UPDATED | FLAG_IS_BLOCKED | FLAG_IS_BREAKPOINT | FLAG_IS_PATH_SOURCE);
+        & (FLAG_IS_UPDATED
+            | FLAG_IS_BLOCKED
+            | FLAG_IS_BREAKPOINT
+            | FLAG_IS_PATH_SOURCE
+            | FLAG_IS_CHANGED);
 
     let node = &mut state.nodes[node_idx as usize];
     node.set_type_id(node_type);
