@@ -215,17 +215,30 @@ export class RawGraphUpdater {
                 const detectorNodes = nodeState.detectorLinks;
 
                 if (!isDelayed) {
-                    for (let i = 0; i < linkedNodes.length; i++) {
-                        const edgeState = linkedNodes[i];
-
+                    const linksLen = linkedNodes.length;
+                    if (linksLen === 1) {
+                        const edgeState = linkedNodes[0];
                         if (
                             isBlocker &&
                             nodeState.blockedIdx === edgeState.nodeIdx
                         ) {
                             edgeState.blockedCount += delta;
-                            this.markNodeAsChanged(state, edgeState);
                         } else {
                             edgeState.signalsCount += delta;
+                        }
+                        this.markNodeAsChanged(state, edgeState);
+                    } else if (linksLen !== 0) {
+                        for (let j = 0; j < linksLen; j++) {
+                            const edgeState = linkedNodes[j];
+
+                            if (
+                                isBlocker &&
+                                nodeState.blockedIdx === edgeState.nodeIdx
+                            ) {
+                                edgeState.blockedCount += delta;
+                            } else {
+                                edgeState.signalsCount += delta;
+                            }
                             this.markNodeAsChanged(state, edgeState);
                         }
                     }
