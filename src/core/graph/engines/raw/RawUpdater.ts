@@ -6,6 +6,79 @@ import { NodeSignal } from '../core/NodeSignal';
 import { NodeType, NodeTypes } from '../core/NodeType';
 import type { RawGraphState, RawNodeState } from './RawState';
 
+const STATE_LUT = new Uint8Array(1024);
+(() => {
+    for (let t = 0; t < 16; t++) {
+        for (let sig = 0; sig < 4; sig++) {
+            for (let sc = 0; sc < 16; sc++) {
+                const idx = (t << 6) | (sig << 4) | sc;
+                let out: number = NodeSignal.NONE;
+                switch (t) {
+                    case NodeType.PATH:
+                    case NodeType.BLOCKER:
+                    case NodeType.DETECTOR:
+                    case NodeType.DIRECTIONAL_BUTTON:
+                        out = sc > 0 ? NodeSignal.ACTIVE : NodeSignal.NONE;
+                        break;
+                    case NodeType.SOURCE:
+                        out = NodeSignal.ACTIVE;
+                        break;
+                    case NodeType.DELAY:
+                        if (sig === NodeSignal.PENDING) {
+                            out = NodeSignal.ACTIVE;
+                        } else if (sc > 0) {
+                            out =
+                                sig === NodeSignal.NONE
+                                    ? NodeSignal.PENDING
+                                    : NodeSignal.KEEP_SIGNAL;
+                        } else {
+                            out = NodeSignal.NONE;
+                        }
+                        break;
+                    case NodeType.IMPULSE:
+                        out =
+                            sig === NodeSignal.NONE
+                                ? NodeSignal.ACTIVE
+                                : NodeSignal.PENDING;
+                        break;
+                    case NodeType.LOGIC_NOT:
+                        out = sc === 0 ? NodeSignal.ACTIVE : NodeSignal.NONE;
+                        break;
+                    case NodeType.LOGIC_AND:
+                        out = sc > 1 ? NodeSignal.ACTIVE : NodeSignal.NONE;
+                        break;
+                    case NodeType.LOGIC_XOR:
+                        out =
+                            (sc & 1) === 1
+                                ? NodeSignal.ACTIVE
+                                : NodeSignal.NONE;
+                        break;
+                    case NodeType.LATCH:
+                        out =
+                            sc > 1
+                                ? NodeSignal.ACTIVE
+                                : sc === 1
+                                  ? NodeSignal.NONE
+                                  : NodeSignal.KEEP_SIGNAL;
+                        break;
+                    case NodeType.FLIP_FLOP:
+                        out =
+                            sc > 0
+                                ? sig === NodeSignal.ACTIVE
+                                    ? NodeSignal.NONE
+                                    : NodeSignal.ACTIVE
+                                : NodeSignal.KEEP_SIGNAL;
+                        break;
+                    default:
+                        out = NodeSignal.NONE;
+                        break;
+                }
+                STATE_LUT[idx] = out;
+            }
+        }
+    }
+})();
+
 export class RawGraphUpdater {
     private isBatching = false;
     private readonly pendingCalculateNodes = new Set<GraphNode>();
@@ -268,8 +341,9 @@ export class RawGraphUpdater {
         nodeState: RawNodeState,
     ): NodeSignal {
         if (nodeState.headType === CycleHeadType.READ) {
-            if (nodeState.signalsCount > 1) return NodeSignal.ACTIVE;
-            if (nodeState.signalsCount === 0) return NodeSignal.NONE;
+            const sc = nodeState.signalsCount;
+            if (sc > 1) return NodeSignal.ACTIVE;
+            if (sc === 0) return NodeSignal.NONE;
 
             const cycleIdx = nodeState.cycleIdx;
             if (cycleIdx === null) return NodeSignal.KEEP_SIGNAL;
@@ -277,72 +351,20 @@ export class RawGraphUpdater {
             const cycleState = state.cycles[cycleIdx];
             if (!cycleState) return NodeSignal.KEEP_SIGNAL;
 
-            const cycleActive = cycleState.getBit(
-                state.tick,
-                nodeState.cycleOffset,
-            );
-            return cycleActive ? NodeSignal.ACTIVE : NodeSignal.NONE;
+            return cycleState.getBit(state.tick, nodeState.cycleOffset)
+                ? NodeSignal.ACTIVE
+                : NodeSignal.NONE;
         }
-        switch (nodeState.type) {
-            case NodeType.PATH:
-            case NodeType.BLOCKER:
-            case NodeType.DETECTOR:
-            case NodeType.DIRECTIONAL_BUTTON:
-                return nodeState.signalsCount > 0
-                    ? NodeSignal.ACTIVE
-                    : NodeSignal.NONE;
-            case NodeType.SOURCE:
-                return NodeSignal.ACTIVE;
-            case NodeType.DELAY:
-                if (nodeState.signal === NodeSignal.PENDING) {
-                    return NodeSignal.ACTIVE;
-                } else if (nodeState.signalsCount > 0) {
-                    if (nodeState.signal === NodeSignal.NONE) {
-                        return NodeSignal.PENDING;
-                    }
-                } else {
-                    return NodeSignal.NONE;
-                }
-                return NodeSignal.KEEP_SIGNAL;
-            case NodeType.IMPULSE:
-                if (nodeState.signal === NodeSignal.NONE)
-                    return NodeSignal.ACTIVE;
-                return NodeSignal.PENDING;
-            case NodeType.LOGIC_NOT:
-                return nodeState.signalsCount === 0
-                    ? NodeSignal.ACTIVE
-                    : NodeSignal.NONE;
-            case NodeType.LOGIC_AND:
-                return nodeState.signalsCount > 1
-                    ? NodeSignal.ACTIVE
-                    : NodeSignal.NONE;
-            case NodeType.LOGIC_XOR:
-                return nodeState.signalsCount % 2 === 1
-                    ? NodeSignal.ACTIVE
-                    : NodeSignal.NONE;
-            case NodeType.LATCH:
-                if (nodeState.signalsCount > 1) return NodeSignal.ACTIVE;
-                else if (nodeState.signalsCount === 1) return NodeSignal.NONE;
-                return NodeSignal.KEEP_SIGNAL;
-            case NodeType.FLIP_FLOP:
-                if (nodeState.signalsCount > 0) {
-                    if (nodeState.signal === NodeSignal.ACTIVE) {
-                        return NodeSignal.NONE;
-                    } else {
-                        return NodeSignal.ACTIVE;
-                    }
-                }
-                return NodeSignal.KEEP_SIGNAL;
-            case NodeType.RANDOM:
-                return nodeState.signalsCount > 0 &&
-                    randomBool(state.seed, nodeState.posHash, state.tick)
-                    ? NodeSignal.ACTIVE
-                    : NodeSignal.NONE;
-            case NodeType.BUTTON:
-                return NodeSignal.NONE;
-            default:
-                return NodeSignal.NONE;
+        const t = nodeState.type;
+        if (t === NodeType.RANDOM) {
+            return nodeState.signalsCount > 0 &&
+                randomBool(state.seed, nodeState.posHash, state.tick)
+                ? NodeSignal.ACTIVE
+                : NodeSignal.NONE;
         }
+        const rawSc = nodeState.signalsCount;
+        const sc = rawSc < 16 ? rawSc : 2 + (rawSc & 1);
+        return STATE_LUT[(t << 6) | (nodeState.signal << 4) | sc];
     }
 
     public updateNodeState(
