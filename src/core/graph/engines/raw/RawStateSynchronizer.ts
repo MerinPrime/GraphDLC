@@ -73,6 +73,31 @@ export class RawStateSynchronizer {
             }
         }
 
+        for (const head of cycle.heads) {
+            if (head.cycleRef !== cycle) continue;
+            const headType = head.headType;
+            if (
+                headType === CycleHeadType.NONE ||
+                headType === CycleHeadType.READ
+            ) {
+                continue;
+            }
+            const headState = state.getNode(head.nodeIdx);
+            const offset = head.cycleOffset;
+            let collides = false;
+            for (const other of cycle.heads) {
+                if (
+                    other.cycleRef === cycle &&
+                    other.headType === CycleHeadType.READ &&
+                    other.cycleOffset === offset
+                ) {
+                    collides = true;
+                    break;
+                }
+            }
+            headState.deferHeadOp = collides;
+        }
+
         for (const affectedNode of affectedNodes) {
             this.updater.fullNodeStateCalculate(state, affectedNode);
         }

@@ -93,26 +93,31 @@ export class RawGraphUpdater {
                     const cycleState =
                         cycleIdx !== null ? state.cycles[cycleIdx] : null;
                     if (cycleState) {
-                        const cycleHeadType: CycleHeadType = nodeState.headType;
-                        switch (cycleHeadType) {
-                            case CycleHeadType.WRITE:
-                                cycleState.writeBit(
-                                    state.tick,
-                                    nodeState.cycleOffset,
-                                );
-                                break;
-                            case CycleHeadType.XOR_WRITE:
-                                cycleState.xorBit(
-                                    state.tick,
-                                    nodeState.cycleOffset,
-                                );
-                                break;
-                            case CycleHeadType.CLEAR:
-                                cycleState.clearBit(
-                                    state.tick,
-                                    nodeState.cycleOffset,
-                                );
-                                break;
+                        if (nodeState.deferHeadOp) {
+                            state.deferredHeadOps.push(nodeState);
+                        } else {
+                            const cycleHeadType: CycleHeadType =
+                                nodeState.headType;
+                            switch (cycleHeadType) {
+                                case CycleHeadType.WRITE:
+                                    cycleState.writeBit(
+                                        state.tick,
+                                        nodeState.cycleOffset,
+                                    );
+                                    break;
+                                case CycleHeadType.XOR_WRITE:
+                                    cycleState.xorBit(
+                                        state.tick,
+                                        nodeState.cycleOffset,
+                                    );
+                                    break;
+                                case CycleHeadType.CLEAR:
+                                    cycleState.clearBit(
+                                        state.tick,
+                                        nodeState.cycleOffset,
+                                    );
+                                    break;
+                            }
                         }
                         this.markNodeAsChanged(state, nodeState);
                     }
@@ -201,6 +206,32 @@ export class RawGraphUpdater {
                     state.makeDirtyChunk(nodeState.chunkIdx);
                 }
             }
+        }
+
+        if (state.deferredHeadOps.length > 0) {
+            const ops = state.deferredHeadOps;
+            for (let i = 0; i < ops.length; i++) {
+                const headState = ops[i];
+                const cycleIdx = headState.cycleIdx;
+                if (cycleIdx === null) continue;
+                const cycleState = state.cycles[cycleIdx];
+                if (!cycleState) continue;
+                if (headState.headType === CycleHeadType.WRITE) {
+                    cycleState.writeBit(state.tick, headState.cycleOffset);
+                } else if (headState.headType === CycleHeadType.XOR_WRITE) {
+                    cycleState.xorBit(state.tick, headState.cycleOffset);
+                }
+            }
+            for (let i = 0; i < ops.length; i++) {
+                const headState = ops[i];
+                if (headState.headType !== CycleHeadType.CLEAR) continue;
+                const cycleIdx = headState.cycleIdx;
+                if (cycleIdx === null) continue;
+                const cycleState = state.cycles[cycleIdx];
+                if (!cycleState) continue;
+                cycleState.clearBit(state.tick, headState.cycleOffset);
+            }
+            ops.length = 0;
         }
 
         for (let i = 0; i < state.breakPoints.length; i++) {
@@ -372,10 +403,30 @@ export class RawGraphUpdater {
             nodeState.cycleIdx = node.cycleRef.index;
             nodeState.headType = node.headType;
             nodeState.cycleOffset = node.cycleOffset;
+            let defer = false;
+            if (
+                node.headType !== CycleHeadType.NONE &&
+                node.headType !== CycleHeadType.READ
+            ) {
+                const heads = node.cycleRef.heads;
+                const offset = node.cycleOffset;
+                for (let i = 0; i < heads.length; i++) {
+                    const other = heads[i];
+                    if (
+                        other.headType === CycleHeadType.READ &&
+                        other.cycleOffset === offset
+                    ) {
+                        defer = true;
+                        break;
+                    }
+                }
+            }
+            nodeState.deferHeadOp = defer;
         } else {
             nodeState.cycleIdx = null;
             nodeState.headType = CycleHeadType.NONE;
             nodeState.cycleOffset = 0;
+            nodeState.deferHeadOp = false;
         }
 
         nodeState.blockedIdx = node.blockedLink

@@ -28,6 +28,7 @@ export class RawNodeState {
     public cycleIdx: number | null = null;
     public headType: CycleHeadType = CycleHeadType.NONE;
     public cycleOffset: number = 0;
+    public deferHeadOp: boolean = false;
 
     public isUpdated: boolean = false;
     public isChanged: boolean = false;
@@ -53,6 +54,7 @@ export class RawChunkState {
 export class RawGraphState implements IState<RawSnapshot> {
     public changedNodes: RawNodeState[] = [];
     public tempChangedNodes: RawNodeState[] = [];
+    public deferredHeadOps: RawNodeState[] = [];
 
     private nodes: RawNodeState[] = [];
     private chunks: RawChunkState[] = [];
@@ -70,6 +72,7 @@ export class RawGraphState implements IState<RawSnapshot> {
     public clear() {
         this.changedNodes.length = 0;
         this.tempChangedNodes.length = 0;
+        this.deferredHeadOps.length = 0;
         this.nodes.length = 0;
         this.chunks.length = 0;
         this.cycles.length = 0;
@@ -132,6 +135,7 @@ export class RawGraphState implements IState<RawSnapshot> {
         this.tick = 0;
         this.changedNodes.length = 0;
         this.tempChangedNodes.length = 0;
+        this.deferredHeadOps.length = 0;
         this.nodes.forEach((nodeState) => {
             if (nodeState.isEntryPoint) this.changedNodes.push(nodeState);
         });
@@ -277,6 +281,7 @@ export class RawGraphState implements IState<RawSnapshot> {
             nodeState.isTempChanged = false;
         });
         this.tempChangedNodes.length = 0;
+        this.deferredHeadOps.length = 0;
         snapshot.tempChangedNodes.forEach((nodeIdx) => {
             if (visitedChanged.has(nodeIdx)) return;
             visitedChanged.add(nodeIdx);
