@@ -307,7 +307,7 @@ export class CycleManager implements IGraphListener {
                                     if (cycleLinksCount > 1) return null;
                                 } else if (
                                     target.cycle !== null &&
-                                    target.cycle.isBody
+                                    target.cycle.headType === CycleHeadType.NONE
                                 ) {
                                     return null;
                                 }

@@ -59,11 +59,13 @@ export class RawStateSynchronizer {
             }
         }
 
+        const cycleNodesSet = new Set<GraphNode>(cycle.nodes);
         const affectedNodes = new Set<GraphNode>();
         for (const node of cycle.nodes) {
-            affectedNodes.add(node);
             for (const next of node.links) {
-                affectedNodes.add(next);
+                if (!cycleNodesSet.has(next)) {
+                    affectedNodes.add(next);
+                }
             }
         }
         for (const head of cycle.heads) {
