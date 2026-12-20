@@ -1,4 +1,4 @@
-import type { GraphCycle } from '../../ast/cycle/types';
+import { CycleHeadType, type GraphCycle } from '../../ast/cycle/types';
 import type { GraphNode } from '../../ast/GraphNode';
 import type { GraphPath } from '../../ast/path/types';
 import type { NodeSignal } from '../core/NodeSignal';
@@ -91,6 +91,25 @@ export class RustExpWrapper {
 
         const cycleRef = node.cycleRef;
         const localIdx = (node.localY << 4) | node.localX;
+        let headType = cycleRef ? node.headType : 0;
+        if (
+            cycleRef &&
+            headType !== CycleHeadType.NONE &&
+            headType !== CycleHeadType.READ
+        ) {
+            const heads = cycleRef.heads;
+            const offset = node.cycleOffset;
+            for (let i = 0; i < heads.length; i++) {
+                const other = heads[i];
+                if (
+                    other.headType === CycleHeadType.READ &&
+                    other.cycleOffset === offset
+                ) {
+                    headType |= 0x80;
+                    break;
+                }
+            }
+        }
 
         this.exports.update_node_state(
             nodeIdx,
@@ -100,7 +119,7 @@ export class RustExpWrapper {
             NodeTypes.isAdditionalUpdate(node.type) ? 1 : 0,
             cycleRef ? cycleRef.index : -1,
             cycleRef ? node.cycleOffset : 0,
-            cycleRef ? node.headType : 0,
+            headType,
             node.chunkIdx,
             localIdx,
             links.length,

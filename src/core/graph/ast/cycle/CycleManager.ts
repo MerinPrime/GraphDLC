@@ -34,15 +34,18 @@ export class CycleManager implements IGraphListener {
     private deferredQueued = false;
     private graph: Graph;
     private readonly canWriteAndClear: boolean;
+    private readonly canWriteAfterRead: boolean;
     private readonly walkedUp = new Set<GraphNode>();
 
     public constructor(
         graph: Graph,
         canWriteAndClear: boolean = false,
         getBudget: () => number = () => TASK_BUDGET_MS,
+        canWriteAfterRead: boolean = false,
     ) {
         this.graph = graph;
         this.canWriteAndClear = canWriteAndClear;
+        this.canWriteAfterRead = canWriteAfterRead;
         this.getBudget = getBudget;
         this.scheduler = new AsyncScheduler(this.getBudget);
     }
@@ -254,13 +257,16 @@ export class CycleManager implements IGraphListener {
                         const readHead = this.findReadHead(neighbor, cycleSet);
                         if (readHead === null) return null;
 
-                        const stepsToCheck = 1 + readHead.distance;
-                        for (let step = 1; step <= stepsToCheck; step++) {
-                            const checkNode = cyclePath[(i + step) % pathLen];
-                            const { backLinks } = checkNode;
-                            for (let k = 0; k < backLinks.length; k++) {
-                                if (!cycleSet.has(backLinks[k])) {
-                                    return null;
+                        if (!this.canWriteAfterRead || readHead.distance > 0) {
+                            const stepsToCheck = 1 + readHead.distance;
+                            for (let step = 1; step <= stepsToCheck; step++) {
+                                const checkNode =
+                                    cyclePath[(i + step) % pathLen];
+                                const { backLinks } = checkNode;
+                                for (let k = 0; k < backLinks.length; k++) {
+                                    if (!cycleSet.has(backLinks[k])) {
+                                        return null;
+                                    }
                                 }
                             }
                         }

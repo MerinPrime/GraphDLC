@@ -15,6 +15,7 @@ interface NativeEngineTypes extends EngineTypes {
 export class NativeEngine extends BaseEngine<NativeEngineTypes> {
     public override readonly capabilities: EngineCapabilities = {
         canWriteAndClear: false,
+        canWriteAfterRead: false,
         bulkRender: false,
         batchUpdate: false,
         supportCycles: true,

@@ -114,6 +114,7 @@ export class Graph {
             this,
             this._engine.capabilities.canWriteAndClear,
             () => this.getTaskBudget(),
+            this._engine.capabilities.canWriteAfterRead,
         );
 
         this.eventDispatcher.subscribe(this.debugger);

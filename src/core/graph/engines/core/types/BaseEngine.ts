@@ -23,6 +23,7 @@ const MAX_REWIND_STEPS = 1000000;
 export abstract class BaseEngine<T extends EngineTypes> implements IEngine {
     public readonly capabilities: EngineCapabilities = {
         canWriteAndClear: false,
+        canWriteAfterRead: false,
         bulkRender: false,
         batchUpdate: false,
         supportCycles: false,

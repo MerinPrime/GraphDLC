@@ -118,10 +118,11 @@ pub extern "C" fn update_node_state(
         cold.cycle_offset = cycle_offset;
         cold.head_type = head_type;
         cold.is_in_cycle = true;
-        if head_type != CYCLE_HEAD_TYPE_NONE && head_type != CYCLE_HEAD_TYPE_READ {
+        let base_head_type = head_type & 0x7F;
+        if base_head_type != CYCLE_HEAD_TYPE_NONE && base_head_type != CYCLE_HEAD_TYPE_READ {
             flags |= FLAG_IS_CYCLE_HEAD;
         }
-        if head_type == CYCLE_HEAD_TYPE_READ {
+        if base_head_type == CYCLE_HEAD_TYPE_READ {
             flags |= FLAG_IS_READ_HEAD;
         }
     } else {

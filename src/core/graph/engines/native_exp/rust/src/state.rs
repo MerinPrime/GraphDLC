@@ -10,6 +10,9 @@ use std::collections::{HashMap, HashSet};
 const REQUEUE_MASK: u8 =
     FLAG_IS_UPDATED | FLAG_IS_ADDITIONAL_UPDATE | FLAG_IS_READ_HEAD | FLAG_IS_REQUEUE_TYPE;
 
+const CYCLE_HEAD_FLAG_DEFER: u8 = 0x80;
+const CYCLE_HEAD_TYPE_MASK: u8 = 0x7F;
+
 const fn build_state_lut() -> [u8; 16384] {
     let mut lut = [NODE_SIGNAL_NONE; 16384];
     let mut t = 0usize;
@@ -213,6 +216,7 @@ pub struct GraphState {
     pub has_cycles: bool,
     pub render_signals: Vec<u8>,
     pub deferred_clears: Vec<(u32, u32)>,
+    pub deferred_head_ops: Vec<(u32, u32, u8)>,
     pub total_clear_heads: usize,
     pub cycle_chunks: Vec<u32>,
     pub debug_active_nodes_enabled: bool,
@@ -274,6 +278,7 @@ impl GraphState {
             has_cycles: false,
             render_signals: vec![0; 4096],
             deferred_clears: Vec::with_capacity(4096),
+            deferred_head_ops: Vec::new(),
             total_clear_heads: 0,
             cycle_chunks: Vec::with_capacity(64),
             debug_active_nodes_enabled: false,
@@ -317,6 +322,7 @@ impl GraphState {
         self.render_signals.clear();
         self.render_signals.resize(4096, 0);
         self.deferred_clears.clear();
+        self.deferred_head_ops.clear();
         self.total_clear_heads = 0;
         self.debug_active_nodes_stats = DebugActiveNodesStats::default();
         self.debug_active_nodes.clear();
@@ -370,7 +376,7 @@ impl GraphState {
 
             let mut is_active_head = false;
             if (flags & FLAG_IS_CYCLE_HEAD) != 0 {
-                match cold.head_type {
+                match cold.head_type & CYCLE_HEAD_TYPE_MASK {
                     CYCLE_HEAD_TYPE_WRITE => {
                         if is_active {
                             node_debug_flags |= 1 << 5;
@@ -839,7 +845,8 @@ impl GraphState {
 
                 if is_cycle_head {
                     let cold = unsafe { &*cold_nodes_ptr.add(node_idx as usize) };
-                    let cycle_head_type = cold.head_type;
+                    let raw_head_type = cold.head_type;
+                    let cycle_head_type = raw_head_type & CYCLE_HEAD_TYPE_MASK;
                     let blocked_count = node.blocked_count;
                     let is_active = signal == NODE_SIGNAL_ACTIVE;
 
@@ -852,23 +859,32 @@ impl GraphState {
                     let cycle_idx = cold.cycle_idx;
                     let cycle_offset = cold.cycle_offset;
 
-                    let cycle_state = unsafe {
-                        (*cycles_ptr.add(cycle_idx as usize))
-                            .as_mut()
-                            .unwrap_unchecked()
-                    };
-                    match cycle_head_type {
-                        CYCLE_HEAD_TYPE_WRITE => {
-                            cycle_state.write_bit(tick, cycle_offset);
+                    if (raw_head_type & CYCLE_HEAD_FLAG_DEFER) == 0 {
+                        let cycle_state = unsafe {
+                            (*cycles_ptr.add(cycle_idx as usize))
+                                .as_mut()
+                                .unwrap_unchecked()
+                        };
+                        match cycle_head_type {
+                            CYCLE_HEAD_TYPE_WRITE => {
+                                cycle_state.write_bit(tick, cycle_offset);
+                            }
+                            CYCLE_HEAD_TYPE_XOR_WRITE => {
+                                cycle_state.xor_bit(tick, cycle_offset);
+                            }
+                            CYCLE_HEAD_TYPE_CLEAR => unsafe {
+                                *clear_ptr = (cycle_idx, cycle_offset);
+                                clear_ptr = clear_ptr.add(1);
+                            },
+                            _ => {}
                         }
-                        CYCLE_HEAD_TYPE_XOR_WRITE => {
-                            cycle_state.xor_bit(tick, cycle_offset);
-                        }
-                        CYCLE_HEAD_TYPE_CLEAR => unsafe {
-                            *clear_ptr = (cycle_idx, cycle_offset);
-                            clear_ptr = clear_ptr.add(1);
-                        },
-                        _ => {}
+                    } else {
+                        Self::push_deferred_head_op(
+                            &mut self.deferred_head_ops,
+                            cycle_idx,
+                            cycle_offset,
+                            cycle_head_type,
+                        );
                     }
 
                     if node.flags & FLAG_IS_CHANGED == 0 {
@@ -1141,6 +1157,10 @@ impl GraphState {
                 }
             }
 
+            if HAS_CYCLES && !self.deferred_head_ops.is_empty() {
+                Self::apply_deferred_head_ops(cycles_ptr, &mut self.deferred_head_ops, tick);
+            }
+
             len = unsafe { keep_ptr.offset_from(next_ptr) as usize };
             std::mem::swap(&mut curr_ptr, &mut next_ptr);
             swapped = !swapped;
@@ -1156,6 +1176,55 @@ impl GraphState {
             self.changed_nodes.set_len(len);
             self.temp_changed_nodes.set_len(0);
         }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn push_deferred_head_op(
+        ops: &mut Vec<(u32, u32, u8)>,
+        cycle_idx: u32,
+        cycle_offset: u32,
+        head_type: u8,
+    ) {
+        ops.push((cycle_idx, cycle_offset, head_type));
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn apply_deferred_head_ops(
+        cycles_ptr: *mut Option<CycleState>,
+        ops: &mut Vec<(u32, u32, u8)>,
+        tick: u64,
+    ) {
+        // Apply WRITE / XOR_WRITE first, then CLEAR so CLEAR always wins on the same node.
+        for &(c_idx, c_offset, h_type) in ops.iter() {
+            if h_type == CYCLE_HEAD_TYPE_WRITE {
+                let cycle_state = unsafe {
+                    (*cycles_ptr.add(c_idx as usize))
+                        .as_mut()
+                        .unwrap_unchecked()
+                };
+                cycle_state.write_bit(tick, c_offset);
+            } else if h_type == CYCLE_HEAD_TYPE_XOR_WRITE {
+                let cycle_state = unsafe {
+                    (*cycles_ptr.add(c_idx as usize))
+                        .as_mut()
+                        .unwrap_unchecked()
+                };
+                cycle_state.xor_bit(tick, c_offset);
+            }
+        }
+        for &(c_idx, c_offset, h_type) in ops.iter() {
+            if h_type == CYCLE_HEAD_TYPE_CLEAR {
+                let cycle_state = unsafe {
+                    (*cycles_ptr.add(c_idx as usize))
+                        .as_mut()
+                        .unwrap_unchecked()
+                };
+                cycle_state.clear_bit(tick, c_offset);
+            }
+        }
+        ops.clear();
     }
 
     #[cold]
@@ -1443,9 +1512,39 @@ impl GraphState {
             self.full_node_state_calculate(affected_idx);
         }
 
+        for &h in cycle_heads {
+            if self.cold_nodes[h as usize].cycle_idx != cycle_idx {
+                continue;
+            }
+            let base_type = self.cold_nodes[h as usize].head_type & CYCLE_HEAD_TYPE_MASK;
+            if base_type == CYCLE_HEAD_TYPE_NONE || base_type == CYCLE_HEAD_TYPE_READ {
+                continue;
+            }
+            let h_offset = self.cold_nodes[h as usize].cycle_offset;
+            let mut collides = false;
+            for &other in cycle_heads {
+                let o_cold = &self.cold_nodes[other as usize];
+                if o_cold.cycle_idx == cycle_idx
+                    && (o_cold.head_type & CYCLE_HEAD_TYPE_MASK) == CYCLE_HEAD_TYPE_READ
+                    && o_cold.cycle_offset == h_offset
+                {
+                    collides = true;
+                    break;
+                }
+            }
+            self.cold_nodes[h as usize].head_type = if collides {
+                base_type | CYCLE_HEAD_FLAG_DEFER
+            } else {
+                base_type
+            };
+        }
+
         let clears_in_cycle = cycle_heads
             .iter()
-            .filter(|&&h| self.cold_nodes[h as usize].head_type == CYCLE_HEAD_TYPE_CLEAR)
+            .filter(|&&h| {
+                (self.cold_nodes[h as usize].head_type & CYCLE_HEAD_TYPE_MASK)
+                    == CYCLE_HEAD_TYPE_CLEAR
+            })
             .count();
         self.total_clear_heads += clears_in_cycle;
         if self.deferred_clears.capacity() < self.total_clear_heads {
@@ -1457,7 +1556,10 @@ impl GraphState {
     pub fn on_cycle_dismantle(&mut self, cycle_idx: u32, cycle_nodes: &[u32], cycle_heads: &[u32]) {
         let clears_in_cycle = cycle_heads
             .iter()
-            .filter(|&&h| self.cold_nodes[h as usize].head_type == CYCLE_HEAD_TYPE_CLEAR)
+            .filter(|&&h| {
+                (self.cold_nodes[h as usize].head_type & CYCLE_HEAD_TYPE_MASK)
+                    == CYCLE_HEAD_TYPE_CLEAR
+            })
             .count();
         self.total_clear_heads = self.total_clear_heads.saturating_sub(clears_in_cycle);
         for &node_idx in cycle_nodes {

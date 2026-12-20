@@ -22,6 +22,7 @@ interface RawEngineTypes extends EngineTypes {
 export class RawEngine extends BaseEngine<RawEngineTypes> {
     public override readonly capabilities: EngineCapabilities = {
         canWriteAndClear: false,
+        canWriteAfterRead: false,
         bulkRender: true,
         batchUpdate: true,
         supportCycles: true,
