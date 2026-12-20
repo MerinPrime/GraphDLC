@@ -18,6 +18,7 @@ export class DefaultEngine extends BaseEngine<DefaultEngineTypes> {
     public override readonly capabilities: EngineCapabilities = {
         canWriteAndClear: false,
         canWriteAfterRead: false,
+        supportDualHeads: false,
         bulkRender: false,
         batchUpdate: false,
         supportCycles: false,

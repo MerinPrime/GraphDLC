@@ -24,6 +24,7 @@ export abstract class BaseEngine<T extends EngineTypes> implements IEngine {
     public readonly capabilities: EngineCapabilities = {
         canWriteAndClear: false,
         canWriteAfterRead: false,
+        supportDualHeads: false,
         bulkRender: false,
         batchUpdate: false,
         supportCycles: false,

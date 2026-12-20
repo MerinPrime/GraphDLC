@@ -48,7 +48,9 @@ export class RawGraphUpdater {
 
             const isBypassedHead =
                 prev.headType !== CycleHeadType.NONE &&
-                prev.headType !== CycleHeadType.READ;
+                prev.headType !== CycleHeadType.READ &&
+                (prevState.links.length === 0 ||
+                    (node.cycleRef === prev.cycleRef && node.isCycle));
 
             if (isBypassedHead) continue;
 
@@ -81,33 +83,47 @@ export class RawGraphUpdater {
                 nodeState.headType !== CycleHeadType.READ;
 
             if (isCycleHead) {
-                if (
-                    !isActive &&
-                    (nodeState.headType !== CycleHeadType.CLEAR ||
-                        nodeState.blockedCount === 0)
-                )
-                    continue;
+                const shouldWrite =
+                    isActive ||
+                    (nodeState.headType === CycleHeadType.CLEAR &&
+                        nodeState.blockedCount > 0);
 
-                const cycleIdx = nodeState.cycleIdx;
-                if (cycleIdx === null) continue;
-
-                const cycleState = state.cycles[cycleIdx];
-                if (!cycleState) continue;
-
-                const cycleHeadType: CycleHeadType = nodeState.headType;
-                switch (cycleHeadType) {
-                    case CycleHeadType.WRITE:
-                        cycleState.writeBit(state.tick, nodeState.cycleOffset);
-                        break;
-                    case CycleHeadType.XOR_WRITE:
-                        cycleState.xorBit(state.tick, nodeState.cycleOffset);
-                        break;
-                    case CycleHeadType.CLEAR:
-                        cycleState.clearBit(state.tick, nodeState.cycleOffset);
-                        break;
+                if (shouldWrite) {
+                    const cycleIdx = nodeState.cycleIdx;
+                    const cycleState =
+                        cycleIdx !== null ? state.cycles[cycleIdx] : null;
+                    if (cycleState) {
+                        const cycleHeadType: CycleHeadType = nodeState.headType;
+                        switch (cycleHeadType) {
+                            case CycleHeadType.WRITE:
+                                cycleState.writeBit(
+                                    state.tick,
+                                    nodeState.cycleOffset,
+                                );
+                                break;
+                            case CycleHeadType.XOR_WRITE:
+                                cycleState.xorBit(
+                                    state.tick,
+                                    nodeState.cycleOffset,
+                                );
+                                break;
+                            case CycleHeadType.CLEAR:
+                                cycleState.clearBit(
+                                    state.tick,
+                                    nodeState.cycleOffset,
+                                );
+                                break;
+                        }
+                        this.markNodeAsChanged(state, nodeState);
+                    }
                 }
-                this.markNodeAsChanged(state, nodeState);
-                continue;
+
+                if (
+                    nodeState.links.length === 0 &&
+                    nodeState.detectorLinks.length === 0
+                ) {
+                    continue;
+                }
             }
 
             if (isChanged) {
@@ -323,8 +339,20 @@ export class RawGraphUpdater {
 
         const nodeLinks = node.links;
         const isBlocker = node.type === NodeType.BLOCKER;
+        const cycleRef = node.cycleRef;
+        const isWriteOrClearHead =
+            cycleRef !== null &&
+            node.headType !== CycleHeadType.NONE &&
+            node.headType !== CycleHeadType.READ;
         for (let i = 0; i < nodeLinks.length; i++) {
             const linkedNode = nodeLinks[i];
+            if (
+                isWriteOrClearHead &&
+                linkedNode.cycleRef === cycleRef &&
+                linkedNode.isCycle
+            ) {
+                continue;
+            }
             if (linkedNode.type !== NodeType.DETECTOR || isBlocker) {
                 links.push(state.getNode(linkedNode.nodeIdx));
             }

@@ -849,52 +849,53 @@ impl GraphState {
                     let cycle_head_type = raw_head_type & CYCLE_HEAD_TYPE_MASK;
                     let blocked_count = node.blocked_count;
                     let is_active = signal == NODE_SIGNAL_ACTIVE;
+                    let should_write = is_active
+                        || (blocked_count != 0 && cycle_head_type == CYCLE_HEAD_TYPE_CLEAR);
 
-                    if !is_active
-                        && (blocked_count == 0 || cycle_head_type != CYCLE_HEAD_TYPE_CLEAR)
-                    {
+                    if should_write {
+                        let cycle_idx = cold.cycle_idx;
+                        let cycle_offset = cold.cycle_offset;
+
+                        if (raw_head_type & CYCLE_HEAD_FLAG_DEFER) == 0 {
+                            let cycle_state = unsafe {
+                                (*cycles_ptr.add(cycle_idx as usize))
+                                    .as_mut()
+                                    .unwrap_unchecked()
+                            };
+                            match cycle_head_type {
+                                CYCLE_HEAD_TYPE_WRITE => {
+                                    cycle_state.write_bit(tick, cycle_offset);
+                                }
+                                CYCLE_HEAD_TYPE_XOR_WRITE => {
+                                    cycle_state.xor_bit(tick, cycle_offset);
+                                }
+                                CYCLE_HEAD_TYPE_CLEAR => unsafe {
+                                    *clear_ptr = (cycle_idx, cycle_offset);
+                                    clear_ptr = clear_ptr.add(1);
+                                },
+                                _ => {}
+                            }
+                        } else {
+                            Self::push_deferred_head_op(
+                                &mut self.deferred_head_ops,
+                                cycle_idx,
+                                cycle_offset,
+                                cycle_head_type,
+                            );
+                        }
+
+                        if node.flags & FLAG_IS_CHANGED == 0 {
+                            node.flags |= FLAG_IS_CHANGED;
+                            unsafe {
+                                *write_ptr = node_idx;
+                                write_ptr = write_ptr.add(1);
+                            }
+                        }
+                    }
+
+                    if node.links_count == 0 {
                         continue;
                     }
-
-                    let cycle_idx = cold.cycle_idx;
-                    let cycle_offset = cold.cycle_offset;
-
-                    if (raw_head_type & CYCLE_HEAD_FLAG_DEFER) == 0 {
-                        let cycle_state = unsafe {
-                            (*cycles_ptr.add(cycle_idx as usize))
-                                .as_mut()
-                                .unwrap_unchecked()
-                        };
-                        match cycle_head_type {
-                            CYCLE_HEAD_TYPE_WRITE => {
-                                cycle_state.write_bit(tick, cycle_offset);
-                            }
-                            CYCLE_HEAD_TYPE_XOR_WRITE => {
-                                cycle_state.xor_bit(tick, cycle_offset);
-                            }
-                            CYCLE_HEAD_TYPE_CLEAR => unsafe {
-                                *clear_ptr = (cycle_idx, cycle_offset);
-                                clear_ptr = clear_ptr.add(1);
-                            },
-                            _ => {}
-                        }
-                    } else {
-                        Self::push_deferred_head_op(
-                            &mut self.deferred_head_ops,
-                            cycle_idx,
-                            cycle_offset,
-                            cycle_head_type,
-                        );
-                    }
-
-                    if node.flags & FLAG_IS_CHANGED == 0 {
-                        node.flags |= FLAG_IS_CHANGED;
-                        unsafe {
-                            *write_ptr = node_idx;
-                            write_ptr = write_ptr.add(1);
-                        }
-                    }
-                    continue;
                 }
 
                 let last_signal = node.last_signal;
@@ -1346,8 +1347,9 @@ impl GraphState {
             let back_node = &self.nodes[back_idx as usize];
             let cold = &self.cold_nodes[back_idx as usize];
             let head_type = cold.head_type;
-            let is_bypassed_head =
-                head_type != CYCLE_HEAD_TYPE_NONE && head_type != CYCLE_HEAD_TYPE_READ;
+            let is_bypassed_head = head_type != CYCLE_HEAD_TYPE_NONE
+                && head_type != CYCLE_HEAD_TYPE_READ
+                && back_node.links_count == 0;
 
             if is_bypassed_head {
                 continue;
@@ -1779,7 +1781,10 @@ impl GraphState {
             let back_node = &self.nodes[back_idx as usize];
             let cold = &self.cold_nodes[back_idx as usize];
             let head_type = cold.head_type;
-            if head_type != CYCLE_HEAD_TYPE_NONE && head_type != CYCLE_HEAD_TYPE_READ {
+            if head_type != CYCLE_HEAD_TYPE_NONE
+                && head_type != CYCLE_HEAD_TYPE_READ
+                && back_node.links_count == 0
+            {
                 continue;
             }
 

@@ -74,8 +74,21 @@ export class RustExpWrapper {
         const links: GraphNode[] = [];
         const detectors: GraphNode[] = [];
 
+        const cycleRef = node.cycleRef;
+        const isWriteOrClearHead =
+            cycleRef !== null &&
+            node.headType !== CycleHeadType.NONE &&
+            node.headType !== CycleHeadType.READ;
+
         for (let i = 0; i < node.links.length; i++) {
             const linkedNode = node.links[i];
+            if (
+                isWriteOrClearHead &&
+                linkedNode.cycleRef === cycleRef &&
+                linkedNode.isCycle
+            ) {
+                continue;
+            }
             const isDetector = linkedNode.type === NodeType.DETECTOR;
 
             if (isDetector && node.type !== NodeType.BLOCKER) {
@@ -89,7 +102,6 @@ export class RustExpWrapper {
 
         this.writeNodesToStaging(links, detectors);
 
-        const cycleRef = node.cycleRef;
         const localIdx = (node.localY << 4) | node.localX;
         let headType = cycleRef ? node.headType : 0;
         if (

@@ -35,6 +35,7 @@ export class CycleManager implements IGraphListener {
     private graph: Graph;
     private readonly canWriteAndClear: boolean;
     private readonly canWriteAfterRead: boolean;
+    private readonly supportDualHeads: boolean;
     private readonly walkedUp = new Set<GraphNode>();
 
     public constructor(
@@ -42,10 +43,12 @@ export class CycleManager implements IGraphListener {
         canWriteAndClear: boolean = false,
         getBudget: () => number = () => TASK_BUDGET_MS,
         canWriteAfterRead: boolean = false,
+        supportDualHeads: boolean = false,
     ) {
         this.graph = graph;
         this.canWriteAndClear = canWriteAndClear;
         this.canWriteAfterRead = canWriteAfterRead;
+        this.supportDualHeads = supportDualHeads;
         this.getBudget = getBudget;
         this.scheduler = new AsyncScheduler(this.getBudget);
     }
@@ -292,7 +295,31 @@ export class CycleManager implements IGraphListener {
                     const neighbor = nodeBackLinks[j];
 
                     if (!cycleSet.has(neighbor)) {
-                        if (neighbor.links.length !== 1) return null;
+                        const neighborLinks = neighbor.links;
+                        if (neighborLinks.length !== 1) {
+                            if (!this.supportDualHeads) return null;
+
+                            let cycleLinksCount = 0;
+                            for (let k = 0; k < neighborLinks.length; k++) {
+                                const target = neighborLinks[k];
+                                if (cycleSet.has(target)) {
+                                    cycleLinksCount++;
+                                    if (cycleLinksCount > 1) return null;
+                                } else if (
+                                    target.cycle !== null &&
+                                    target.cycle.isBody
+                                ) {
+                                    return null;
+                                }
+                            }
+                        }
+
+                        if (
+                            neighbor.cycle !== null &&
+                            neighbor.cycle.ref.nodes !== cyclePath
+                        ) {
+                            return null;
+                        }
 
                         const { type } = neighbor;
                         const isInvalidEntryPoint =
@@ -304,7 +331,9 @@ export class CycleManager implements IGraphListener {
 
                         if (isInvalidEntryPoint) return null;
 
-                        const isClear = neighbor.type === NodeType.BLOCKER;
+                        const isClear =
+                            neighbor.type === NodeType.BLOCKER &&
+                            neighbor.blockedLink === cycleNode;
                         if (isClear) {
                             if (hasClearLink) return null;
                             if (!this.canWriteAndClear && hasWriteLink) {

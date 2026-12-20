@@ -23,6 +23,7 @@ export class RawEngine extends BaseEngine<RawEngineTypes> {
     public override readonly capabilities: EngineCapabilities = {
         canWriteAndClear: false,
         canWriteAfterRead: false,
+        supportDualHeads: true,
         bulkRender: true,
         batchUpdate: true,
         supportCycles: true,

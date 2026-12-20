@@ -115,6 +115,7 @@ export class Graph {
             this._engine.capabilities.canWriteAndClear,
             () => this.getTaskBudget(),
             this._engine.capabilities.canWriteAfterRead,
+            this._engine.capabilities.supportDualHeads,
         );
 
         this.eventDispatcher.subscribe(this.debugger);
