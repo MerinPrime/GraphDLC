@@ -180,10 +180,7 @@ export const PatchPlayerControls: IPatcher = (
                     if (!_this.playerAccess.canUndo) return;
                     if (_this.history === null) return;
                     if (!_this.history.canUndo()) return;
-                    const currentState = _this.history.getCurrentState();
-                    _this.game.undoChanges(currentState);
-                    _this.game.screenUpdated = true;
-                    _this.history.undo();
+                    _this.undo();
                     if (_this.game.playing) this.setPause(true);
                 }
 
@@ -192,10 +189,7 @@ export const PatchPlayerControls: IPatcher = (
                     if (!_this.playerAccess.canUndo) return;
                     if (_this.history === null) return;
                     if (!_this.history.canRedo()) return;
-                    _this.history.redo();
-                    const currentState = _this.history.getCurrentState();
-                    _this.game.redoChanges(currentState);
-                    _this.game.screenUpdated = true;
+                    _this.redo();
                     if (_this.game.playing) this.setPause(true);
                 }
 

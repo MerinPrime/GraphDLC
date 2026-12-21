@@ -326,16 +326,17 @@ export const PatchPlayerControls: IPatcher = (
 
                     selectedMap.updateSelectionFromCurrentSelection();
 
-                    (newState as any).oldSelection = new Set(
-                        this.initialSelectionKeys,
-                    );
-                    (newState as any).newSelection = new Set([
-                        ..._selectedMap.selectedArrows,
-                        ..._selectedMap.currentSelectedArrows,
-                    ]);
-
                     if (this.isSingleArrowMoving) {
                         selectedMap.clear();
+                        selectedMap.clearCurrentSelection();
+                    } else {
+                        (newState as any).oldSelection = new Set(
+                            this.initialSelectionKeys,
+                        );
+                        (newState as any).newSelection = new Set([
+                            ..._selectedMap.selectedArrows,
+                            ..._selectedMap.currentSelectedArrows,
+                        ]);
                     }
 
                     _this.history?.pushState(newState);
@@ -381,6 +382,7 @@ export const PatchPlayerControls: IPatcher = (
                             const [x, y] = parseCoordKey(arKey);
                             selectedMap.select(x, y);
                         });
+                        selectedMap.updateSelectionFromCurrentSelection();
                     }
                 }
 
@@ -406,6 +408,7 @@ export const PatchPlayerControls: IPatcher = (
                             const [x, y] = parseCoordKey(arKey);
                             selectedMap.select(x, y);
                         });
+                        selectedMap.updateSelectionFromCurrentSelection();
                     }
                 }
             };
