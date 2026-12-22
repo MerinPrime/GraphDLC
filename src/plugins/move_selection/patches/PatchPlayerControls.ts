@@ -124,7 +124,11 @@ export const PatchPlayerControls: IPatcher = (
                     const keyboard = _this.keyboardHandler;
                     const mouse = _this.mouseHandler;
 
-                    if (keyboard.getCtrlPressed() && mouse.getMousePressed()) {
+                    if (
+                        keyboard.getCtrlPressed() &&
+                        mouse.getMousePressed() &&
+                        (this.isSelectionMoving || !_this.game.drawPastedArrows)
+                    ) {
                         if (this.isSelectionMoving) {
                             this.handleMoveSelection();
                             return;
