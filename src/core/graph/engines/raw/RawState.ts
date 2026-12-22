@@ -314,6 +314,7 @@ export class RawGraphState implements IState<RawSnapshot> {
 
     public setNodeSignal(nodeIdx: number, signal: NodeSignal) {
         const nodeState = this.getNode(nodeIdx);
+        if (!nodeState) return;
 
         const cycleIdx = nodeState.cycleIdx;
         if (cycleIdx !== null && nodeState.headType === CycleHeadType.NONE) {
