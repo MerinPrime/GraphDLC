@@ -9,6 +9,7 @@ import { PasteFormatsPlugin } from '../paste_formats';
 import { PathPlugin } from '../path';
 import { PluginsPlugin } from '../plugins';
 import { PowerPlugin } from '../power';
+import { QoLUnsafePlugin } from '../qol_unsafe';
 import { ScreenshotPlugin } from '../screenshot_region';
 import { SelectionTipPlugin } from '../selection_tip';
 import { SettingsPlugin } from '../settings';
@@ -38,4 +39,5 @@ export const PluginRegistry: Plugin[] = [
     ScreenshotPlugin,
     ZoomPreventPlugin,
     UndoRedoHighlightPlugin,
+    QoLUnsafePlugin,
 ];
