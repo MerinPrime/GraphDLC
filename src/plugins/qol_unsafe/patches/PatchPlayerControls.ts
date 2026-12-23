@@ -113,24 +113,24 @@ export const PatchPlayerControls: IPatcher = (
                         if (!modifierState.ctrl || !modifierState.alt) return;
 
                         const result = getPathNodesUnderCursor(_this);
-                        if (!result) return;
+                        if (result) {
+                            const selectedMap = _this.game.selectedMap;
+                            if (
+                                !e.shiftKey &&
+                                !_this.keyboardHandler.getShiftPressed()
+                            ) {
+                                selectedMap.clear();
+                            }
 
-                        const selectedMap = _this.game.selectedMap;
-                        if (
-                            !e.shiftKey &&
-                            !_this.keyboardHandler.getShiftPressed()
-                        ) {
-                            selectedMap.clear();
+                            for (const pathNode of result.pathNodes) {
+                                selectedMap.select(
+                                    pathNode.globalX,
+                                    pathNode.globalY,
+                                );
+                            }
+                            selectedMap.updateSelectionFromCurrentSelection();
+                            _this.game.screenUpdated = true;
                         }
-
-                        for (const pathNode of result.pathNodes) {
-                            selectedMap.select(
-                                pathNode.globalX,
-                                pathNode.globalY,
-                            );
-                        }
-                        selectedMap.updateSelectionFromCurrentSelection();
-                        _this.game.screenUpdated = true;
 
                         justHandledClick = true;
                         e.stopImmediatePropagation();
