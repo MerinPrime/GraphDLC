@@ -2,7 +2,10 @@ use crate::chunk::Chunk;
 use crate::consts::*;
 use crate::cycle::CycleState;
 use crate::node::Node;
-use crate::path::{PathCold, PathHot, PathInternalNode, PathTarget, PathTopologyNode};
+use crate::path::{
+    PathCold, PathHot, PathInternalNode, PathTarget, PathTopologyNode, PATH_FLAG_ACTIVE,
+    PATH_FLAG_DETECTOR, PATH_FLAG_SINGLE,
+};
 use crate::rng::random_bool;
 use crate::time_wheel::{TimeWheel, INLINE_BUCKET_CAP, SHORT_WHEEL_MASK, WHEEL_MASK, WHEEL_SIZE};
 use std::collections::{HashMap, HashSet};
@@ -978,42 +981,47 @@ impl GraphState {
                         for k in 0..count {
                             let path_idx = paths[k];
                             let path = unsafe { &mut *paths_ptr.add(path_idx as usize) };
-                            let is_on = if path.is_detector_entry {
+                            let pflags = path.flags;
+                            let is_on = if (pflags & PATH_FLAG_DETECTOR) != 0 {
                                 signal != NODE_SIGNAL_NONE
                             } else {
                                 is_active
                             };
-                            if path.input_active == is_on {
+                            if ((pflags & PATH_FLAG_ACTIVE) != 0) == is_on {
                                 continue;
                             }
                             if tick >= pulse_record_start_tick {
-                                path.record_edge(tick, is_on);
+                                let path_cold =
+                                    unsafe { self.paths_cold.get_unchecked_mut(path_idx as usize) };
+                                path.record_edge(path_cold, tick, is_on);
                             } else {
-                                path.input_active = is_on;
+                                path.set_input_active(is_on);
                                 path.last_on_tick = if is_on { tick } else { u64::MAX };
                             }
                             let delta = if is_on { 1u32 } else { 0xFFu32 };
-                            let tc = path.targets_count as usize;
-                            if tc == 1 {
-                                let value = (path.single_target_node << 8) | delta;
+                            if (pflags & PATH_FLAG_SINGLE) != 0 {
+                                let value = (path.target_or_start << 8) | delta;
                                 self.time_wheel.schedule_raw_owned_with_delay(
                                     tick,
-                                    path.single_target_delay as usize,
+                                    path.delay_or_count as usize,
                                     value,
                                     path_idx,
                                 );
-                            } else if tc != 0 {
-                                let start = path.targets_start as usize;
-                                let end = start + tc;
-                                for i in start..end {
-                                    let pt = unsafe { *all_path_targets_ptr.add(i) };
-                                    let value = (pt.target_node << 8) | delta;
-                                    self.time_wheel.schedule_raw_owned_with_delay(
-                                        tick,
-                                        pt.delay as usize,
-                                        value,
-                                        path_idx,
-                                    );
+                            } else {
+                                let tc = path.delay_or_count as usize;
+                                if tc != 0 {
+                                    let start = path.target_or_start as usize;
+                                    let end = start + tc;
+                                    for i in start..end {
+                                        let pt = unsafe { *all_path_targets_ptr.add(i) };
+                                        let value = (pt.target_node << 8) | delta;
+                                        self.time_wheel.schedule_raw_owned_with_delay(
+                                            tick,
+                                            pt.delay as usize,
+                                            value,
+                                            path_idx,
+                                        );
+                                    }
                                 }
                             }
                         }
@@ -1645,8 +1653,8 @@ impl GraphState {
         for idx in 0..self.paths.len() {
             let path = &mut self.paths[idx];
             if path.is_valid()
-                && path.targets_count == 0
-                && path.has_in_flight(&self.paths_cold[idx], tick)
+                && self.paths_cold[idx].targets_count == 0
+                && path.has_in_flight(&mut self.paths_cold[idx], tick)
             {
                 return true;
             }
@@ -1678,15 +1686,19 @@ impl GraphState {
     fn compact_path_targets(&mut self) {
         let mut new_targets =
             Vec::with_capacity(self.all_path_targets.len() - self.dead_path_targets);
-        for path in &mut self.paths {
+        for (i, path) in self.paths.iter_mut().enumerate() {
             if !path.is_valid() {
                 continue;
             }
-            let old_start = path.targets_start as usize;
-            let count = path.targets_count as usize;
+            let cold = &mut self.paths_cold[i];
+            let old_start = cold.targets_start as usize;
+            let count = cold.targets_count as usize;
             let new_start = new_targets.len() as u32;
             new_targets.extend_from_slice(&self.all_path_targets[old_start..old_start + count]);
-            path.targets_start = new_start;
+            cold.targets_start = new_start;
+            if (path.flags & PATH_FLAG_SINGLE) == 0 {
+                path.target_or_start = new_start;
+            }
         }
         self.all_path_targets = new_targets;
         self.dead_path_targets = 0;
@@ -1695,8 +1707,8 @@ impl GraphState {
     fn schedule_path_initial_events(&mut self, path_idx: u32, source_was_on: bool) {
         let current_tick = self.tick;
         let idx = path_idx as usize;
-        let targets_start = self.paths[idx].targets_start as usize;
-        let targets_count = self.paths[idx].targets_count as usize;
+        let targets_start = self.paths_cold[idx].targets_start as usize;
+        let targets_count = self.paths_cold[idx].targets_count as usize;
         let has_init = self.paths_cold[idx].has_init_state;
 
         if !has_init && !source_was_on {
@@ -1894,7 +1906,7 @@ impl GraphState {
         }
 
         let source_idx = self.paths_cold[p_idx].source_idx;
-        let is_detector_entry = self.paths[p_idx].is_detector_entry;
+        let is_detector_entry = self.paths[p_idx].is_detector_entry();
         let source_was_on = if (source_idx as usize) < self.nodes.len() {
             let s = self.nodes[source_idx as usize].last_signal;
             if is_detector_entry {
@@ -1914,10 +1926,10 @@ impl GraphState {
         }
         path_cold.topology[target_local].init_sig = new_active;
         path_cold.build_tick = current_tick;
-        path.head = 0;
-        path.tail = 0;
+        path_cold.head = 0;
+        path_cold.tail = 0;
         path_cold.has_init_state = path_cold.topology.iter().any(|n| n.init_sig || n.init_last);
-        path.input_active = source_was_on;
+        path.set_input_active(source_was_on);
         path.last_on_tick = if source_was_on {
             current_tick
         } else {
@@ -1935,14 +1947,15 @@ impl GraphState {
         }
         let targets: Vec<u32> = {
             let path = &self.paths[idx];
-            let tc = path.targets_count as usize;
+            let cold = &self.paths_cold[idx];
+            let tc = cold.targets_count as usize;
             if tc == 0 {
                 return;
             }
-            if tc == 1 {
-                vec![path.single_target_node]
+            if tc == 1 && (path.flags & PATH_FLAG_SINGLE) != 0 {
+                vec![path.target_or_start]
             } else {
-                let start = path.targets_start as usize;
+                let start = cold.targets_start as usize;
                 self.all_path_targets[start..start + tc]
                     .iter()
                     .map(|pt| pt.target_node)
@@ -1958,8 +1971,8 @@ impl GraphState {
             if other_idx == idx || !self.paths[other_idx].is_valid() {
                 continue;
             }
-            let tc = self.paths[other_idx].targets_count as usize;
-            let ts = self.paths[other_idx].targets_start as usize;
+            let tc = self.paths_cold[other_idx].targets_count as usize;
+            let ts = self.paths_cold[other_idx].targets_start as usize;
             for t_i in 0..tc {
                 if ts + t_i >= self.all_path_targets.len()
                     || t_i >= self.paths_cold[other_idx].target_leaves.len()
@@ -2009,7 +2022,7 @@ impl GraphState {
                     cur_local = p_cold.topology[cur_local].parent_local_idx as usize;
                 }
 
-                let entry_active = p_hot.input_active;
+                let entry_active = p_hot.input_active();
                 if entry_active != prev {
                     self.time_wheel.schedule_for_path(
                         other_idx as u32,
@@ -2037,7 +2050,7 @@ impl GraphState {
         let idx = path_idx as usize;
         if idx < self.paths.len() && self.paths[idx].is_valid() {
             self.cancel_path_events(path_idx);
-            self.dead_path_targets += self.paths[idx].targets_count as usize;
+            self.dead_path_targets += self.paths_cold[idx].targets_count as usize;
             self.paths[idx] = PathHot::empty();
             self.paths_cold[idx] = PathCold::empty();
         }
@@ -2206,11 +2219,11 @@ impl GraphState {
             single_target,
         );
         path_cold.build_tick = self.tick;
-        path_hot.is_detector_entry = is_detector_entry;
+        path_hot.set_detector_entry(is_detector_entry);
         path_cold.has_init_state = has_any_init;
         path_cold.entry_nodes = entry_nodes;
         path_cold.entry_nodes_count = entry_nodes_count as u8;
-        path_hot.input_active = source_was_on;
+        path_hot.set_input_active(source_was_on);
         path_hot.last_on_tick = if source_was_on { self.tick } else { u64::MAX };
         path_cold.topology = topology;
         path_cold.target_leaves = target_leaves;
@@ -2336,7 +2349,7 @@ impl GraphState {
 
             self.cancel_path_events(path_idx);
 
-            self.dead_path_targets += self.paths[idx].targets_count as usize;
+            self.dead_path_targets += self.paths_cold[idx].targets_count as usize;
             self.paths[idx] = PathHot::empty();
             self.paths_cold[idx] = PathCold::empty();
             self.has_paths = self.paths.iter().any(|p| p.is_valid());

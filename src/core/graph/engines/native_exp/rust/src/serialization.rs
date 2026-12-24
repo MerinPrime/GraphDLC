@@ -148,8 +148,8 @@ pub fn serialize_state(state: &GraphState) -> Vec<u8> {
     for (idx, path) in state.paths.iter().enumerate() {
         let cold = &state.paths_cold[idx];
         if path.is_valid()
-            && (path.input_active
-                || path.head != path.tail
+            && (path.input_active()
+                || cold.head != cold.tail
                 || path.last_on_tick != u64::MAX
                 || cold.has_init_state
                 || cold.build_tick != 0)
@@ -161,15 +161,15 @@ pub fn serialize_state(state: &GraphState) -> Vec<u8> {
     for (idx, path, cold) in active_paths {
         writer.write_u32(idx);
         writer.write_u64(cold.build_tick);
-        writer.write_u8(if path.is_detector_entry { 1 } else { 0 });
+        writer.write_u8(if path.is_detector_entry() { 1 } else { 0 });
         writer.write_u8(if cold.has_init_state { 1 } else { 0 });
-        writer.write_u8(if path.input_active { 1 } else { 0 });
+        writer.write_u8(if path.input_active() { 1 } else { 0 });
         writer.write_u64(path.last_on_tick);
-        let count = path.tail.wrapping_sub(path.head);
+        let count = cold.tail.wrapping_sub(cold.head);
         writer.write_u32(count);
-        let mut i = path.head;
-        while i != path.tail {
-            let (start, end) = cold.pulses[(i & path.mask) as usize];
+        let mut i = cold.head;
+        while i != cold.tail {
+            let (start, end) = cold.pulses[(i & cold.mask) as usize];
             writer.write_u64(start);
             writer.write_u64(end);
             i = i.wrapping_add(1);
@@ -397,14 +397,14 @@ pub fn deserialize_state(state: &mut GraphState, data: &[u8]) {
                 let path = &mut state.paths[p_idx];
                 let cold = &mut state.paths_cold[p_idx];
                 cold.build_tick = build_tick;
-                path.is_detector_entry = is_detector_entry;
+                path.set_detector_entry(is_detector_entry);
                 cold.has_init_state = has_init_state;
-                path.input_active = input_active;
+                path.set_input_active(input_active);
                 path.last_on_tick = last_on_tick;
                 for _ in 0..pulses_count {
                     let start = reader.read_u64();
                     let end = reader.read_u64();
-                    path.push_pulse(start, end);
+                    path.push_pulse(cold, start, end);
                 }
                 if has_init_state {
                     let topo_len = reader.read_u32() as usize;
