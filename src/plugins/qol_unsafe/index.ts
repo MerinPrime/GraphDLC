@@ -24,6 +24,14 @@ const TiledPasteLocale = new I18nText(
     'collage en mosaïque',
 );
 
+const TightTiledPasteLocale = new I18nText(
+    'diagonal tiled paste',
+    'диагональная тайловая вставка',
+    'діагональна тайлова вставка',
+    'дыяганальная тайлавая ўстаўка',
+    'collage en mosaïque diagonal',
+);
+
 const KeyBindHints: KeyBindHint[] = [
     {
         keys: ['Ctrl', 'Alt', LmbLocale],
@@ -34,6 +42,11 @@ const KeyBindHints: KeyBindHint[] = [
         keys: ['Ctrl', LmbLocale],
         showOn: ['arrow'],
         description: TiledPasteLocale,
+    },
+    {
+        keys: ['Ctrl', 'Shift', LmbLocale],
+        showOn: ['arrow'],
+        description: TightTiledPasteLocale,
     },
 ];
 

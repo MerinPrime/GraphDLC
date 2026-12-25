@@ -14,6 +14,8 @@ import {
     syncModifierState,
 } from './modifierState';
 
+const MODIFIER_EVENTS = ['keydown', 'keyup', 'mousemove'] as const;
+
 interface PrivatePlayerControls {
     readonly game: Game & { highlightPathData?: HighlightPathData | null };
     readonly keyboardHandler: KeyboardHandler;
@@ -147,14 +149,7 @@ export const PatchPlayerControls: IPatcher = (
                         e.preventDefault();
                     };
 
-                    // Register on window in capture phase so this runs before
-                    // ConnectionsPlugin's document capture listener (which pins on Alt+click).
-                    const modifierEvents = [
-                        'keydown',
-                        'keyup',
-                        'mousemove',
-                    ] as const;
-                    for (const evt of modifierEvents) {
+                    for (const evt of MODIFIER_EVENTS) {
                         window.addEventListener(evt, syncModifierState, true);
                     }
                     window.addEventListener('blur', resetModifierState);
@@ -162,7 +157,7 @@ export const PatchPlayerControls: IPatcher = (
                     window.addEventListener('click', onClick, true);
 
                     this.cleanupPathSelectListeners = () => {
-                        for (const evt of modifierEvents) {
+                        for (const evt of MODIFIER_EVENTS) {
                             window.removeEventListener(
                                 evt,
                                 syncModifierState,

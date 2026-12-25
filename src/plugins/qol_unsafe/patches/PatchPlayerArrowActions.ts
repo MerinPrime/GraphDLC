@@ -21,6 +21,7 @@ interface TileCache {
     size: number;
     rotation: number;
     flipped: boolean;
+    allowSlanted: boolean;
     basis: TilingBasis;
 }
 
@@ -32,13 +33,10 @@ function parseCoords(key: string): [number, number] {
     ];
 }
 
-/**
- * Finds the tightest overlap-free 2D integer lattice basis (v1, v2) for a shape
- * using a row-major 32-bit bitset (no node-count limit, O(W*H/32) memory).
- * Prefers minimum |det(v1, v2)| (equals N for exact flush tilings), then axis
- * alignment (dy=0, dx=0), then shorter vectors.
- */
-function computeTilingBasis(coords: Array<[number, number]>): TilingBasis {
+function computeTilingBasis(
+    coords: Array<[number, number]>,
+    allowSlanted: boolean,
+): TilingBasis {
     const count = coords.length;
     if (count === 0) {
         return { v1: [1, 0], v2: [0, 1] };
@@ -49,9 +47,7 @@ function computeTilingBasis(coords: Array<[number, number]>): TilingBasis {
     let maxX = Number.MIN_SAFE_INTEGER;
     let maxY = Number.MIN_SAFE_INTEGER;
 
-    for (let i = 0; i < count; i++) {
-        const x = coords[i][0];
-        const y = coords[i][1];
+    for (const [x, y] of coords) {
         if (x < minX) minX = x;
         if (y < minY) minY = y;
         if (x > maxX) maxX = x;
@@ -61,21 +57,18 @@ function computeTilingBasis(coords: Array<[number, number]>): TilingBasis {
     const width = maxX - minX + 1;
     const height = maxY - minY + 1;
 
-    // Fast path for solid rectangles
     if (count === width * height) {
         return { v1: [width, 0], v2: [0, height] };
     }
 
-    // Build row-major 32-bit bitset: O(width * height / 32) memory, O(count) time
     const rowWords = (width + 31) >>> 5;
     const bits = new Uint32Array(height * rowWords);
-    for (let i = 0; i < count; i++) {
-        const x = coords[i][0] - minX;
-        const y = coords[i][1] - minY;
+    for (const [rawX, rawY] of coords) {
+        const x = rawX - minX;
+        const y = rawY - minY;
         bits[y * rowWords + (x >>> 5)] |= 1 << (x & 31);
     }
 
-    // Pure bitwise overlap check between S and S + (dx, dy)
     const hasOverlap = (rawDx: number, rawDy: number): boolean => {
         let dx = rawDx;
         let dy = rawDy;
@@ -155,12 +148,30 @@ function computeTilingBasis(coords: Array<[number, number]>): TilingBasis {
         lenSq: number,
     ): boolean => {
         if (det !== bestDet) return det < bestDet;
-        if (axisPenalty !== bestAxisPenalty)
+        if (axisPenalty !== bestAxisPenalty) {
             return axisPenalty < bestAxisPenalty;
+        }
         return lenSq < bestLenSq;
     };
 
-    // 1. Axis-aligned search (dy = 0, dx = 0)
+    const tryCandidate = (
+        v1x: number,
+        v1y: number,
+        v2x: number,
+        v2y: number,
+        det: number,
+        axisPenalty: number,
+        lenSq: number,
+    ): void => {
+        if (!isBetter(det, axisPenalty, lenSq)) return;
+        if (!isValidLattice(v1x, v1y, v2x, v2y)) return;
+
+        best = { v1: [v1x, v1y], v2: [v2x, v2y] };
+        bestDet = det;
+        bestAxisPenalty = axisPenalty;
+        bestLenSq = lenSq;
+    };
+
     const freeDx: number[] = [];
     for (let dx = 1; dx <= width; dx++) {
         if (!hasOverlap(dx, 0)) freeDx.push(dx);
@@ -170,28 +181,19 @@ function computeTilingBasis(coords: Array<[number, number]>): TilingBasis {
         if (!hasOverlap(0, dy)) freeDy.push(dy);
     }
 
-    for (let xi = 0; xi < freeDx.length; xi++) {
-        const dx = freeDx[xi];
-        for (let yi = 0; yi < freeDy.length; yi++) {
-            const dy = freeDy[yi];
+    for (const dx of freeDx) {
+        for (const dy of freeDy) {
             const det = dx * dy;
             if (det > bestDet) break;
             if (det < count) continue;
 
-            const lenSq = dx * dx + dy * dy;
-            if (!isBetter(det, 0, lenSq)) continue;
-
-            if (isValidLattice(dx, 0, 0, dy)) {
-                best = { v1: [dx, 0], v2: [0, dy] };
-                bestDet = det;
-                bestAxisPenalty = 0;
-                bestLenSq = lenSq;
-                if (bestDet === count) return best;
-            }
+            tryCandidate(dx, 0, 0, dy, det, 0, dx * dx + dy * dy);
+            if (bestDet === count) return best;
         }
     }
 
-    // 2. If no exact axis-aligned tiling exists, search slanted lattice vectors
+    if (!allowSlanted) return best;
+
     const horiz: Array<[number, number]> = [];
     const vert: Array<[number, number]> = [];
     const maxLenSq = width * width + height * height;
@@ -211,28 +213,15 @@ function computeTilingBasis(coords: Array<[number, number]>): TilingBasis {
         }
     }
 
-    for (let hi = 0; hi < horiz.length; hi++) {
-        const v1 = horiz[hi];
-        const v1x = v1[0];
-        const v1y = v1[1];
+    for (const [v1x, v1y] of horiz) {
         const v1LenSq = v1x * v1x + v1y * v1y;
-        for (let vi = 0; vi < vert.length; vi++) {
-            const v2 = vert[vi];
-            const v2x = v2[0];
-            const v2y = v2[1];
+        for (const [v2x, v2y] of vert) {
             const det = v1x * v2y - v1y * v2x;
             if (det < count || det > bestDet) continue;
 
             const axisPenalty = Math.abs(v1y) + Math.abs(v2x);
             const lenSq = v1LenSq + v2x * v2x + v2y * v2y;
-            if (!isBetter(det, axisPenalty, lenSq)) continue;
-
-            if (isValidLattice(v1x, v1y, v2x, v2y)) {
-                best = { v1: [v1x, v1y], v2: [v2x, v2y] };
-                bestDet = det;
-                bestAxisPenalty = axisPenalty;
-                bestLenSq = lenSq;
-            }
+            tryCandidate(v1x, v1y, v2x, v2y, det, axisPenalty, lenSq);
         }
     }
 
@@ -286,12 +275,14 @@ export const PatchPlayerArrowActions: IPatcher = (
                 private tileCache: TileCache | null = null;
                 private tileAnchorX: number | null = null;
                 private tileAnchorY: number | null = null;
+                private tileAllowSlanted = false;
                 private lastLatticePos: [number, number] | null = null;
                 private placedLatticeKeys = new Set<string>();
 
                 private clearTileDragState(): void {
                     this.tileAnchorX = null;
                     this.tileAnchorY = null;
+                    this.tileAllowSlanted = false;
                     this.lastLatticePos = null;
                     this.placedLatticeKeys.clear();
                 }
@@ -303,6 +294,7 @@ export const PatchPlayerArrowActions: IPatcher = (
 
                 private getTilingBasis(
                     copiedArrows: Map<string, Arrow>,
+                    allowSlanted: boolean,
                 ): TilingBasis {
                     const _this = this as any as PrivatePlayerArrowActions;
                     const rotation = _this.game.selectedMap.getRotationState();
@@ -315,7 +307,8 @@ export const PatchPlayerArrowActions: IPatcher = (
                         this.tileCache.copiedArrows === copiedArrows &&
                         this.tileCache.size === copiedArrows.size &&
                         this.tileCache.rotation === rotation &&
-                        this.tileCache.flipped === flipped
+                        this.tileCache.flipped === flipped &&
+                        this.tileCache.allowSlanted === allowSlanted
                     ) {
                         return this.tileCache.basis;
                     }
@@ -332,12 +325,13 @@ export const PatchPlayerArrowActions: IPatcher = (
                         coords.push(parseCoords(key));
                     });
 
-                    const basis = computeTilingBasis(coords);
+                    const basis = computeTilingBasis(coords, allowSlanted);
                     this.tileCache = {
                         copiedArrows,
                         size: copiedArrows.size,
                         rotation,
                         flipped,
+                        allowSlanted,
                         basis,
                     };
                     return basis;
@@ -361,20 +355,24 @@ export const PatchPlayerArrowActions: IPatcher = (
                         return;
                     }
 
-                    const basis = this.getTilingBasis(copiedArrows);
-
                     if (
                         this.tileAnchorX === null ||
                         this.tileAnchorY === null
                     ) {
                         this.tileAnchorX = mouseX;
                         this.tileAnchorY = mouseY;
+                        this.tileAllowSlanted = modifierState.shift;
                         this.lastLatticePos = [0, 0];
                         this.placedLatticeKeys.clear();
                         this.placedLatticeKeys.add('0,0');
                         super.setArrows(mouseX, mouseY);
                         return;
                     }
+
+                    const basis = this.getTilingBasis(
+                        copiedArrows,
+                        this.tileAllowSlanted,
+                    );
 
                     const anchorX = this.tileAnchorX;
                     const anchorY = this.tileAnchorY;

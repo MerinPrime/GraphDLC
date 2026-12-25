@@ -27,7 +27,7 @@ A performance-focused mod for Logic Arrows, featuring an optimized simulation en
 - **Path highlighting/pinning** \[Alt / Alt+LMB\]
 - **Select path nodes** \[Ctrl+Alt+LMB\]
 - **Move selected arrows** \[Ctrl+LMB\]
-- **Tiled paste** \[Ctrl+LMB\]
+- **Tiled paste** \[Ctrl+LMB / Ctrl+Shift+LMB\]
 - **Select all arrows** \[Ctrl+A\]
 - **Tick rollback** \[Shift+Enter\]
 - **Breakpoints** \[Automatic pause when signal reaches two opposing blockers\]
