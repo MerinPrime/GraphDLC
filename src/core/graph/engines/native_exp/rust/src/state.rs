@@ -7,7 +7,10 @@ use crate::path::{
     PATH_FLAG_DETECTOR, PATH_FLAG_SINGLE,
 };
 use crate::rng::random_bool;
-use crate::time_wheel::{TimeWheel, INLINE_BUCKET_CAP, SHORT_WHEEL_MASK, WHEEL_MASK, WHEEL_SIZE};
+use crate::time_wheel::{
+    TimeWheel, WheelBucket, INLINE_BUCKET_CAP, SHORT_WHEEL_MASK, SHORT_WHEEL_SIZE, WHEEL_MASK,
+    WHEEL_SIZE,
+};
 use std::collections::{HashMap, HashSet};
 
 const REQUEUE_MASK: u8 =
@@ -217,6 +220,8 @@ pub struct GraphState {
     pub changed_needs_prune: bool,
     pub has_blockers: bool,
     pub has_cycles: bool,
+    pub has_complex_cycles: bool,
+    pub complex_cycles_dirty: bool,
     pub render_signals: Vec<u8>,
     pub deferred_clears: Vec<(u32, u32)>,
     pub deferred_head_ops: Vec<(u32, u32, u8)>,
@@ -279,6 +284,8 @@ impl GraphState {
             changed_needs_prune: false,
             has_blockers: false,
             has_cycles: false,
+            has_complex_cycles: false,
+            complex_cycles_dirty: false,
             render_signals: vec![0; 4096],
             deferred_clears: Vec::with_capacity(4096),
             deferred_head_ops: Vec::new(),
@@ -322,6 +329,8 @@ impl GraphState {
         self.changed_needs_prune = false;
         self.has_blockers = false;
         self.has_cycles = false;
+        self.has_complex_cycles = false;
+        self.complex_cycles_dirty = false;
         self.render_signals.clear();
         self.render_signals.resize(4096, 0);
         self.deferred_clears.clear();
@@ -695,6 +704,21 @@ impl GraphState {
         self.run_ticks_fast(1);
     }
 
+    pub fn recompute_has_complex_cycles(&mut self) {
+        let mut complex = false;
+        for i in 0..self.nodes.len() {
+            if (self.nodes[i].flags & FLAG_IS_CYCLE_HEAD) != 0
+                && ((self.cold_nodes[i].head_type & CYCLE_HEAD_FLAG_DEFER) != 0
+                    || self.nodes[i].links_count > 0)
+            {
+                complex = true;
+                break;
+            }
+        }
+        self.has_complex_cycles = complex;
+        self.complex_cycles_dirty = false;
+    }
+
     pub fn run_ticks_fast(&mut self, count: u32) {
         if count == 0 {
             return;
@@ -702,15 +726,33 @@ impl GraphState {
         if self.changed_needs_prune {
             self.prune_path_nodes_from_changed();
         }
+        if self.complex_cycles_dirty {
+            self.recompute_has_complex_cycles();
+        }
+        if self.has_cycles && self.has_complex_cycles {
+            self.run_ticks_fast_complex(count);
+            return;
+        }
         match (self.has_blockers, self.has_cycles, self.has_paths) {
-            (false, false, false) => self.run_ticks_fast_impl::<false, false, false>(count),
-            (true, false, false) => self.run_ticks_fast_impl::<true, false, false>(count),
-            (false, true, false) => self.run_ticks_fast_impl::<false, true, false>(count),
-            (true, true, false) => self.run_ticks_fast_impl::<true, true, false>(count),
-            (false, false, true) => self.run_ticks_fast_impl::<false, false, true>(count),
-            (true, false, true) => self.run_ticks_fast_impl::<true, false, true>(count),
-            (false, true, true) => self.run_ticks_fast_impl::<false, true, true>(count),
-            (true, true, true) => self.run_ticks_fast_impl::<true, true, true>(count),
+            (false, false, false) => self.run_ticks_fast_impl::<false, false, false, false>(count),
+            (true, false, false) => self.run_ticks_fast_impl::<true, false, false, false>(count),
+            (false, true, false) => self.run_ticks_fast_impl::<false, true, false, false>(count),
+            (true, true, false) => self.run_ticks_fast_impl::<true, true, false, false>(count),
+            (false, false, true) => self.run_ticks_fast_impl::<false, false, true, false>(count),
+            (true, false, true) => self.run_ticks_fast_impl::<true, false, true, false>(count),
+            (false, true, true) => self.run_ticks_fast_impl::<false, true, true, false>(count),
+            (true, true, true) => self.run_ticks_fast_impl::<true, true, true, false>(count),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn run_ticks_fast_complex(&mut self, count: u32) {
+        match (self.has_blockers, self.has_paths) {
+            (false, false) => self.run_ticks_fast_impl::<false, true, false, true>(count),
+            (true, false) => self.run_ticks_fast_impl::<true, true, false, true>(count),
+            (false, true) => self.run_ticks_fast_impl::<false, true, true, true>(count),
+            (true, true) => self.run_ticks_fast_impl::<true, true, true, true>(count),
         }
     }
 
@@ -719,6 +761,7 @@ impl GraphState {
         const HAS_BLOCKERS: bool,
         const HAS_CYCLES: bool,
         const HAS_PATHS: bool,
+        const HAS_COMPLEX_CYCLES: bool,
     >(
         &mut self,
         count: u32,
@@ -734,9 +777,7 @@ impl GraphState {
         let cold_nodes_ptr = self.cold_nodes.as_mut_ptr();
         let all_path_targets_ptr = self.all_path_targets.as_ptr();
         let paths_ptr = self.paths.as_mut_ptr();
-        let cycles_ptr = self.cycles.as_mut_ptr();
-        let seed = self.seed;
-        let mut last_wheel_events = self.last_wheel_events;
+        let short_buckets_ptr = self.time_wheel.short_buckets.as_mut_ptr();
         let mut curr_ptr = self.changed_nodes.as_mut_ptr();
         let mut next_ptr = self.temp_changed_nodes.as_mut_ptr();
         let deferred_clears_base = self.deferred_clears.as_mut_ptr();
@@ -746,16 +787,15 @@ impl GraphState {
             .saturating_add(count as u64)
             .saturating_sub(WHEEL_SIZE as u64);
         let mut swapped = false;
-        let deferred_ops_ptr: *mut Vec<(u32, u32, u8)> = &mut self.deferred_head_ops;
 
         for _ in 0..count {
             let mut write_ptr = next_ptr;
+            #[allow(unused_mut, unused_variables)]
             let mut has_deferred_ops = false;
 
             if HAS_PATHS {
                 let short_slot = (tick as usize) & SHORT_WHEEL_MASK;
-                let s_bucket =
-                    unsafe { self.time_wheel.short_buckets.get_unchecked_mut(short_slot) };
+                let s_bucket = unsafe { &mut *short_buckets_ptr.add(short_slot) };
                 let s_len = s_bucket.len as usize;
                 let mut wheel_events = s_len as u32;
                 if s_len != 0 {
@@ -774,63 +814,22 @@ impl GraphState {
                         }
                     }
                     if s_len > INLINE_BUCKET_CAP {
-                        for &entry in s_bucket.spill.iter() {
-                            let target_idx = (entry >> 8) as usize;
-                            let delta = entry as u8;
-                            let target = unsafe { &mut *nodes_ptr.add(target_idx) };
-                            target.signals_count = target.signals_count.wrapping_add(delta);
-                            let is_new = ((target.flags & FLAG_IS_CHANGED) == 0) as usize;
-                            target.flags |= FLAG_IS_CHANGED;
-                            unsafe {
-                                *write_ptr = target_idx as u32;
-                                write_ptr = write_ptr.add(is_new);
-                            }
-                        }
-                        s_bucket.spill.clear();
+                        write_ptr = Self::drain_bucket_spill(s_bucket, nodes_ptr, write_ptr);
                     }
                     s_bucket.len = 0;
                 }
 
                 if self.time_wheel.long_active_count != 0 {
-                    let slot = (tick as usize) & WHEEL_MASK;
-                    let bucket = unsafe { self.time_wheel.buckets.get_unchecked_mut(slot) };
-                    let bucket_len = bucket.len as usize;
-                    if bucket_len != 0 {
-                        wheel_events += bucket_len as u32;
-                        self.time_wheel.long_active_count -= bucket_len as u32;
-                        let inline_len = bucket_len.min(INLINE_BUCKET_CAP);
-                        for i in 0..inline_len {
-                            let entry = unsafe { *bucket.inline.get_unchecked(i) };
-                            let target_idx = (entry >> 8) as usize;
-                            let delta = entry as u8;
-                            let target = unsafe { &mut *nodes_ptr.add(target_idx) };
-                            target.signals_count = target.signals_count.wrapping_add(delta);
-                            let is_new = ((target.flags & FLAG_IS_CHANGED) == 0) as usize;
-                            target.flags |= FLAG_IS_CHANGED;
-                            unsafe {
-                                *write_ptr = target_idx as u32;
-                                write_ptr = write_ptr.add(is_new);
-                            }
-                        }
-                        if bucket_len > INLINE_BUCKET_CAP {
-                            for &entry in bucket.spill.iter() {
-                                let target_idx = (entry >> 8) as usize;
-                                let delta = entry as u8;
-                                let target = unsafe { &mut *nodes_ptr.add(target_idx) };
-                                target.signals_count = target.signals_count.wrapping_add(delta);
-                                let is_new = ((target.flags & FLAG_IS_CHANGED) == 0) as usize;
-                                target.flags |= FLAG_IS_CHANGED;
-                                unsafe {
-                                    *write_ptr = target_idx as u32;
-                                    write_ptr = write_ptr.add(is_new);
-                                }
-                            }
-                            bucket.spill.clear();
-                        }
-                        bucket.len = 0;
-                    }
+                    let (new_wp, extra) = Self::drain_long_wheel_slot(
+                        &mut self.time_wheel,
+                        tick,
+                        nodes_ptr,
+                        write_ptr,
+                    );
+                    write_ptr = new_wp;
+                    wheel_events += extra;
                 }
-                last_wheel_events = wheel_events;
+                self.last_wheel_events = wheel_events;
             }
 
             let end_curr = unsafe { curr_ptr.add(len) };
@@ -851,45 +850,37 @@ impl GraphState {
                 if is_cycle_head {
                     let cold = unsafe { &*cold_nodes_ptr.add(node_idx as usize) };
                     let raw_head_type = cold.head_type;
-                    let cycle_head_type = raw_head_type & CYCLE_HEAD_TYPE_MASK;
                     let blocked_count = node.blocked_count;
                     let is_active = signal == NODE_SIGNAL_ACTIVE;
-                    let should_write = is_active
-                        || (blocked_count != 0 && cycle_head_type == CYCLE_HEAD_TYPE_CLEAR);
 
-                    if should_write {
+                    if !HAS_COMPLEX_CYCLES {
+                        if !is_active
+                            && (blocked_count == 0 || raw_head_type != CYCLE_HEAD_TYPE_CLEAR)
+                        {
+                            continue;
+                        }
+
                         let cycle_idx = cold.cycle_idx;
                         let cycle_offset = cold.cycle_offset;
 
-                        if (raw_head_type & CYCLE_HEAD_FLAG_DEFER) == 0 {
-                            let cycle_state = unsafe {
-                                (*cycles_ptr.add(cycle_idx as usize))
-                                    .as_mut()
-                                    .unwrap_unchecked()
-                            };
-                            match cycle_head_type {
-                                CYCLE_HEAD_TYPE_WRITE => {
-                                    cycle_state.write_bit(tick, cycle_offset);
-                                }
-                                CYCLE_HEAD_TYPE_XOR_WRITE => {
-                                    cycle_state.xor_bit(tick, cycle_offset);
-                                }
-                                CYCLE_HEAD_TYPE_CLEAR => unsafe {
-                                    *clear_ptr = (cycle_idx, cycle_offset);
-                                    clear_ptr = clear_ptr.add(1);
-                                },
-                                _ => {}
+                        let cycle_state = unsafe {
+                            self.cycles
+                                .get_unchecked_mut(cycle_idx as usize)
+                                .as_mut()
+                                .unwrap_unchecked()
+                        };
+                        match raw_head_type {
+                            CYCLE_HEAD_TYPE_WRITE => {
+                                cycle_state.write_bit(tick, cycle_offset);
                             }
-                        } else {
-                            has_deferred_ops = true;
-                            unsafe {
-                                Self::push_deferred_head_op(
-                                    &mut *deferred_ops_ptr,
-                                    cycle_idx,
-                                    cycle_offset,
-                                    cycle_head_type,
-                                );
+                            CYCLE_HEAD_TYPE_XOR_WRITE => {
+                                cycle_state.xor_bit(tick, cycle_offset);
                             }
+                            CYCLE_HEAD_TYPE_CLEAR => unsafe {
+                                *clear_ptr = (cycle_idx, cycle_offset);
+                                clear_ptr = clear_ptr.add(1);
+                            },
+                            _ => {}
                         }
 
                         if node.flags & FLAG_IS_CHANGED == 0 {
@@ -899,10 +890,58 @@ impl GraphState {
                                 write_ptr = write_ptr.add(1);
                             }
                         }
-                    }
-
-                    if node.links_count == 0 {
                         continue;
+                    } else {
+                        let cycle_head_type = raw_head_type & CYCLE_HEAD_TYPE_MASK;
+                        let should_write = is_active
+                            || (blocked_count != 0 && cycle_head_type == CYCLE_HEAD_TYPE_CLEAR);
+
+                        if should_write {
+                            let cycle_idx = cold.cycle_idx;
+                            let cycle_offset = cold.cycle_offset;
+
+                            if (raw_head_type & CYCLE_HEAD_FLAG_DEFER) == 0 {
+                                let cycle_state = unsafe {
+                                    self.cycles
+                                        .get_unchecked_mut(cycle_idx as usize)
+                                        .as_mut()
+                                        .unwrap_unchecked()
+                                };
+                                match cycle_head_type {
+                                    CYCLE_HEAD_TYPE_WRITE => {
+                                        cycle_state.write_bit(tick, cycle_offset);
+                                    }
+                                    CYCLE_HEAD_TYPE_XOR_WRITE => {
+                                        cycle_state.xor_bit(tick, cycle_offset);
+                                    }
+                                    CYCLE_HEAD_TYPE_CLEAR => unsafe {
+                                        *clear_ptr = (cycle_idx, cycle_offset);
+                                        clear_ptr = clear_ptr.add(1);
+                                    },
+                                    _ => {}
+                                }
+                            } else {
+                                has_deferred_ops = true;
+                                Self::push_deferred_head_op(
+                                    &mut self.deferred_head_ops,
+                                    cycle_idx,
+                                    cycle_offset,
+                                    cycle_head_type,
+                                );
+                            }
+
+                            if node.flags & FLAG_IS_CHANGED == 0 {
+                                node.flags |= FLAG_IS_CHANGED;
+                                unsafe {
+                                    *write_ptr = node_idx;
+                                    write_ptr = write_ptr.add(1);
+                                }
+                            }
+                        }
+
+                        if node.links_count == 0 {
+                            continue;
+                        }
                     }
                 }
 
@@ -948,16 +987,6 @@ impl GraphState {
                                         write_ptr = write_ptr.add(is_new);
                                     }
                                 }
-                            } else if links_count == 1 {
-                                let edge_idx = links[0] as usize;
-                                let edge = unsafe { &mut *nodes_ptr.add(edge_idx) };
-                                let is_new = ((edge.flags & FLAG_IS_CHANGED) == 0) as usize;
-                                edge.flags |= FLAG_IS_CHANGED;
-                                unsafe {
-                                    *write_ptr = edge_idx as u32;
-                                    write_ptr = write_ptr.add(is_new);
-                                }
-                                edge.signals_count = edge.signals_count.wrapping_add(delta);
                             } else {
                                 for k in 0..links_count {
                                     let edge_idx = links[k] as usize;
@@ -1001,12 +1030,24 @@ impl GraphState {
                             let delta = if is_on { 1u32 } else { 0xFFu32 };
                             if (pflags & PATH_FLAG_SINGLE) != 0 {
                                 let value = (path.target_or_start << 8) | delta;
-                                self.time_wheel.schedule_raw_owned_with_delay(
-                                    tick,
-                                    path.delay_or_count as usize,
-                                    value,
-                                    path_idx,
-                                );
+                                let delay = path.delay_or_count as usize;
+                                if delay < SHORT_WHEEL_SIZE {
+                                    let slot =
+                                        ((tick as usize).wrapping_add(delay)) & SHORT_WHEEL_MASK;
+                                    let b = unsafe { &mut *short_buckets_ptr.add(slot) };
+                                    let blen = b.len as usize;
+                                    if blen < INLINE_BUCKET_CAP {
+                                        unsafe {
+                                            *b.inline.get_unchecked_mut(blen) = value;
+                                        }
+                                    } else {
+                                        b.spill.push(value);
+                                    }
+                                    b.len = (blen + 1) as u32;
+                                } else {
+                                    let slot = ((tick as usize).wrapping_add(delay)) & WHEEL_MASK;
+                                    self.time_wheel.schedule_raw(slot, value);
+                                }
                             } else {
                                 let tc = path.delay_or_count as usize;
                                 if tc != 0 {
@@ -1098,7 +1139,8 @@ impl GraphState {
                     let (c_idx, c_offset) = unsafe { *read_clear };
                     read_clear = unsafe { read_clear.add(1) };
                     let cycle_state = unsafe {
-                        (*cycles_ptr.add(c_idx as usize))
+                        self.cycles
+                            .get_unchecked_mut(c_idx as usize)
                             .as_mut()
                             .unwrap_unchecked()
                     };
@@ -1134,7 +1176,8 @@ impl GraphState {
                     } else {
                         let cold = unsafe { &*cold_nodes_ptr.add(node_idx as usize) };
                         let cycle_state = unsafe {
-                            (*cycles_ptr.add(cold.cycle_idx as usize))
+                            self.cycles
+                                .get_unchecked_mut(cold.cycle_idx as usize)
                                 .as_mut()
                                 .unwrap_unchecked()
                         };
@@ -1143,7 +1186,7 @@ impl GraphState {
                 } else if (dword >> 8) as u8 == NODE_TYPE_RANDOM {
                     if signals_count > 0
                         && random_bool(
-                            seed,
+                            self.seed,
                             unsafe { (*cold_nodes_ptr.add(node_idx as usize)).pos_hash },
                             tick as u32,
                         )
@@ -1159,22 +1202,20 @@ impl GraphState {
                 node.signal = signal;
                 node.flags = flags & !FLAG_IS_CHANGED;
 
-                let needs_phase1 = (signal != last_signal)
-                    | ((flags & (FLAG_IS_UPDATED | FLAG_IS_REQUEUE_TYPE)) != 0)
-                    | (HAS_CYCLES && (flags & FLAG_IS_READ_HEAD) != 0 && signals_count > 0)
-                    | (HAS_CYCLES
-                        && (flags & FLAG_IS_CYCLE_HEAD) != 0
-                        && (signal == NODE_SIGNAL_ACTIVE || node.blocked_count > 0));
+                let needs_phase1 =
+                    (signal != last_signal) | ((flags & (REQUEUE_MASK | FLAG_IS_CYCLE_HEAD)) != 0);
                 unsafe {
                     *keep_ptr = node_idx;
                     keep_ptr = keep_ptr.add(needs_phase1 as usize);
                 }
             }
 
-            if HAS_CYCLES && has_deferred_ops {
-                unsafe {
-                    Self::apply_deferred_head_ops(cycles_ptr, &mut *deferred_ops_ptr, tick);
-                }
+            if HAS_COMPLEX_CYCLES && has_deferred_ops {
+                Self::apply_deferred_head_ops(
+                    self.cycles.as_mut_ptr(),
+                    &mut self.deferred_head_ops,
+                    tick,
+                );
             }
 
             len = unsafe { keep_ptr.offset_from(next_ptr) as usize };
@@ -1183,7 +1224,6 @@ impl GraphState {
             tick += 1;
         }
 
-        self.last_wheel_events = last_wheel_events;
         self.tick = tick;
         if swapped {
             std::mem::swap(&mut self.changed_nodes, &mut self.temp_changed_nodes);
@@ -1192,6 +1232,65 @@ impl GraphState {
             self.changed_nodes.set_len(len);
             self.temp_changed_nodes.set_len(0);
         }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn drain_bucket_spill(
+        bucket: &mut WheelBucket,
+        nodes_ptr: *mut Node,
+        mut write_ptr: *mut u32,
+    ) -> *mut u32 {
+        for &entry in bucket.spill.iter() {
+            let target_idx = (entry >> 8) as usize;
+            let delta = entry as u8;
+            let target = unsafe { &mut *nodes_ptr.add(target_idx) };
+            target.signals_count = target.signals_count.wrapping_add(delta);
+            let is_new = ((target.flags & FLAG_IS_CHANGED) == 0) as usize;
+            target.flags |= FLAG_IS_CHANGED;
+            unsafe {
+                *write_ptr = target_idx as u32;
+                write_ptr = write_ptr.add(is_new);
+            }
+        }
+        bucket.spill.clear();
+        write_ptr
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn drain_long_wheel_slot(
+        tw: &mut TimeWheel,
+        tick: u64,
+        nodes_ptr: *mut Node,
+        mut write_ptr: *mut u32,
+    ) -> (*mut u32, u32) {
+        let slot = (tick as usize) & WHEEL_MASK;
+        let bucket = unsafe { tw.buckets.get_unchecked_mut(slot) };
+        let bucket_len = bucket.len as usize;
+        if bucket_len == 0 {
+            return (write_ptr, 0);
+        }
+        tw.long_active_count -= bucket_len as u32;
+        let inline_len = bucket_len.min(INLINE_BUCKET_CAP);
+        for i in 0..inline_len {
+            let entry = unsafe { *bucket.inline.get_unchecked(i) };
+            let target_idx = (entry >> 8) as usize;
+            let delta = entry as u8;
+            let target = unsafe { &mut *nodes_ptr.add(target_idx) };
+            target.signals_count = target.signals_count.wrapping_add(delta);
+            let is_new = ((target.flags & FLAG_IS_CHANGED) == 0) as usize;
+            target.flags |= FLAG_IS_CHANGED;
+            unsafe {
+                *write_ptr = target_idx as u32;
+                write_ptr = write_ptr.add(is_new);
+            }
+        }
+        if bucket_len > INLINE_BUCKET_CAP {
+            write_ptr = Self::drain_bucket_spill(bucket, nodes_ptr, write_ptr);
+        }
+        bucket.len = 0;
+        (write_ptr, bucket_len as u32)
     }
 
     #[cold]
@@ -1568,6 +1667,7 @@ impl GraphState {
             self.deferred_clears
                 .reserve(self.total_clear_heads - self.deferred_clears.capacity());
         }
+        self.complex_cycles_dirty = true;
     }
 
     pub fn on_cycle_dismantle(&mut self, cycle_idx: u32, cycle_nodes: &[u32], cycle_heads: &[u32]) {
@@ -1643,6 +1743,7 @@ impl GraphState {
         for affected_idx in affected_nodes {
             self.full_node_state_calculate(affected_idx);
         }
+        self.complex_cycles_dirty = true;
     }
 
     pub fn has_dead_end_in_flight(&mut self) -> bool {
@@ -2314,6 +2415,7 @@ impl GraphState {
         self.paths[idx] = path_hot;
         self.paths_cold[idx] = path_cold;
         self.schedule_path_initial_events(path_idx, source_was_on);
+        self.complex_cycles_dirty = true;
     }
 
     pub fn on_path_dismantle(
@@ -2456,5 +2558,6 @@ impl GraphState {
                 self.reconcile_target_node(target_idx);
             }
         }
+        self.complex_cycles_dirty = true;
     }
 }

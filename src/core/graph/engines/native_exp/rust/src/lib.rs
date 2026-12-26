@@ -183,6 +183,9 @@ pub extern "C" fn update_node_state(
     node.detectors_count = safe_detectors_count as u8;
 
     node.flags = flags;
+    if ((existing_flags | flags) & FLAG_IS_CYCLE_HEAD) != 0 {
+        state.complex_cycles_dirty = true;
+    }
 
     state.mark_node_as_changed_non_temp(node_idx);
 

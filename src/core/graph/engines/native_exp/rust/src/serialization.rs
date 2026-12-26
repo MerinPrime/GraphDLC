@@ -355,6 +355,7 @@ pub fn deserialize_state(state: &mut GraphState, data: &[u8]) {
     state.rebuild_cycle_chunks();
 
     state.has_cycles = state.cycles.iter().any(|c| c.is_some());
+    state.complex_cycles_dirty = true;
     state.has_blockers = state.nodes.iter().any(|n| n.type_id() == NODE_TYPE_BLOCKER);
 
     state.time_wheel.clear();
