@@ -2,10 +2,10 @@ import type { Arrow } from '@logic-arrows/game-logic/arrow';
 import type { Chunk } from '@logic-arrows/game-logic/chunk';
 import { CHUNK_SIZE } from '@logic-arrows/game-logic/game-constants';
 import type { GameMap } from '@logic-arrows/game-logic/game-map';
+import type { PlayerSettings } from '@logic-arrows/player/player-settings';
 import type { GraphDLC } from 'src/core/GraphDLC';
 import { Graph } from 'src/core/graph/ast/Graph';
 import type { PatchLoader } from 'src/core/PatchLoader';
-import { ArrowType } from 'src/core/utils/ArrowType';
 import type { IPatcher } from '../../Patcher';
 
 interface PrivateGameMap {
@@ -16,6 +16,9 @@ export const PatchGameMap: IPatcher = (
     patchLoader: PatchLoader,
     _graphDLC: GraphDLC,
 ) => {
+    const _PlayerSettings =
+        patchLoader.getDefinition<typeof PlayerSettings>('PlayerSettings');
+
     patchLoader.addDefinitionPatch('GameMap', (_module: typeof GameMap) => {
         return class GameMap extends _module {
             private _graph: Graph | null = null;
@@ -164,8 +167,7 @@ export const PatchGameMap: IPatcher = (
                 if (player && !arrow.canBeEdited) return;
                 if (
                     player &&
-                    (arrow.type === ArrowType.LEVEL_SOURCE ||
-                        arrow.type === ArrowType.LEVEL_TARGET)
+                    _PlayerSettings.val.levelArrows.includes(arrow.type)
                 ) {
                     return;
                 }

@@ -1,6 +1,7 @@
 import type { Arrow } from '@logic-arrows/game-logic/arrow';
 import type { Game } from '@logic-arrows/player/game';
 import type { PlayerArrowActions } from '@logic-arrows/player/player-arrow-actions';
+import type { PlayerSettings } from '@logic-arrows/player/player-settings';
 import type { GraphDLC } from 'src/core/GraphDLC';
 import type { PatchLoader } from 'src/core/PatchLoader';
 import { ArrowType } from 'src/core/utils/ArrowType';
@@ -268,6 +269,9 @@ export const PatchPlayerArrowActions: IPatcher = (
     patchLoader: PatchLoader,
     _graphDLC: GraphDLC,
 ) => {
+    const _PlayerSettings =
+        patchLoader.getDefinition<typeof PlayerSettings>('PlayerSettings');
+
     patchLoader.addDefinitionPatch(
         'PlayerArrowActions',
         (_module: typeof PlayerArrowActions) => {
@@ -317,8 +321,7 @@ export const PatchPlayerArrowActions: IPatcher = (
                     copiedArrows.forEach((arrow, key) => {
                         if (
                             arrow.type === ArrowType.EMPTY ||
-                            arrow.type === ArrowType.LEVEL_SOURCE ||
-                            arrow.type === ArrowType.LEVEL_TARGET
+                            _PlayerSettings.val.levelArrows.includes(arrow.type)
                         ) {
                             return;
                         }

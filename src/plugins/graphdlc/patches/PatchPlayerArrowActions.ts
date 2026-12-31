@@ -4,9 +4,9 @@ import type { Game } from '@logic-arrows/player/game';
 import type { GameHistory } from '@logic-arrows/player/game-history';
 import type { PlayerAccess } from '@logic-arrows/player/player-access';
 import type { PlayerArrowActions } from '@logic-arrows/player/player-arrow-actions';
+import type { PlayerSettings } from '@logic-arrows/player/player-settings';
 import type { GraphDLC } from 'src/core/GraphDLC';
 import type { PatchLoader } from 'src/core/PatchLoader';
-import { ArrowType } from 'src/core/utils/ArrowType';
 import type { IPatcher } from '../../Patcher';
 
 interface PrivatePlayerArrowActions {
@@ -38,6 +38,8 @@ export const PatchPlayerArrowActions: IPatcher = (
     _graphDLC: GraphDLC,
 ) => {
     const _ArrowData = patchLoader.getDefinition<typeof ArrowData>('ArrowData');
+    const _PlayerSettings =
+        patchLoader.getDefinition<typeof PlayerSettings>('PlayerSettings');
 
     patchLoader.addDefinitionPatch(
         'PlayerArrowActions',
@@ -111,8 +113,7 @@ export const PatchPlayerArrowActions: IPatcher = (
                         if (x > maxX) maxX = x;
                         if (y > maxY) maxY = y;
                         if (
-                            arrow.type === ArrowType.LEVEL_SOURCE ||
-                            arrow.type === ArrowType.LEVEL_TARGET
+                            _PlayerSettings.val.levelArrows.includes(arrow.type)
                         ) {
                             return;
                         }
