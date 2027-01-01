@@ -11,6 +11,7 @@ import type { GraphDLC } from 'src/core/GraphDLC';
 import type { PatchLoader } from 'src/core/PatchLoader';
 import { ArrowType } from 'src/core/utils/ArrowType';
 import type { IPatcher } from '../../Patcher';
+import { MoveSingleArrowSetting } from '../settings/MoveSingleArrowSetting';
 import type {
     MoveSelectionContext,
     MovingArrow,
@@ -141,6 +142,10 @@ export const PatchPlayerControls: IPatcher = (
                             selectedMap.selectedArrows.size === 0 &&
                             selectedMap.currentSelectedArrows.size === 0
                         ) {
+                            if (!MoveSingleArrowSetting.value) {
+                                super.update();
+                                return;
+                            }
                             const arrow = _this.getArrowByMousePosition();
                             if (arrow && arrow.type !== ArrowType.EMPTY) {
                                 const [posX, posY] =

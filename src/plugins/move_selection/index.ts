@@ -4,8 +4,10 @@ import { type KeyBindHint, Plugin, PluginPriority } from '../core/Plugin';
 import { CorePlugin } from '../graphdlc';
 import { PatchGame } from './patches/PatchGame';
 import { PatchPlayerControls } from './patches/PatchPlayerControls';
+import { MoveSingleArrowSetting } from './settings/MoveSingleArrowSetting';
 
 const Patches = [PatchPlayerControls, PatchGame];
+const Settings = [MoveSingleArrowSetting];
 
 export const MoveLocale = new I18nText(
     'move',
@@ -33,6 +35,7 @@ export const MoveSelectionPlugin = new Plugin(
     },
     {
         patches: Patches,
+        settings: Settings,
         keyBindHints: KeyBindHints,
     },
 );
